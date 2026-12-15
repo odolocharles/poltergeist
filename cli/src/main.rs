@@ -4,7 +4,7 @@ use poltergeist_backends::{
     NativeInput, NativePower,
 };
 use poltergeist_core::{
-    state::new_state, Config, Engine, Error, InputBackend, Mode, Paths, PowerBackend, Result,
+    state::new_state, Config, Engine, Error, InputBackend, Mode, Paths, PowerBackend, Result, Store,
 };
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -115,6 +115,7 @@ fn real_main() -> Result<()> {
                 cfg.click.max_clicks = n;
             }
             cfg.sanitize();
+            let _store = Store::open_default()?;
 
             let stop = Arc::new(AtomicBool::new(false));
             let s = stop.clone();

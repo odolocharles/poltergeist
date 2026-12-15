@@ -6,7 +6,7 @@ use poltergeist_backends::{
 };
 use poltergeist_core::{
     state::new_state, Button, Config, Engine, InputBackend, Mode, MovementStyle, Paths,
-    PowerBackend, SharedConfig, SharedState,
+    PowerBackend, SharedConfig, SharedState, Store,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -37,6 +37,8 @@ struct Controller {
     worker: RefCell<Option<JoinHandle<()>>>,
     simulate: Cell<bool>,
     dirty_since: Cell<Option<Instant>>,
+    storage_notice: Option<String>,
+    _store: Option<Store>,
 }
 
 type Backends = (Box<dyn InputBackend + Send>, Box<dyn PowerBackend + Send>);
@@ -51,6 +53,10 @@ fn dry() -> Backends {
 impl Controller {
     fn new() -> Rc<Self> {
         let cfg = Config::load_or_create().unwrap_or_default();
+        let (store, storage_notice) = match Store::open_default() {
+            Ok(store) => (Some(store), None),
+            Err(error) => (None, Some(format!("Local database unavailable: {error}"))),
+        };
         Rc::new(Self {
             cfg: cfg.shared(),
             shared: new_state(),
@@ -58,6 +64,8 @@ impl Controller {
             worker: RefCell::new(None),
             simulate: Cell::new(false),
             dirty_since: Cell::new(None),
+            storage_notice,
+            _store: store,
         })
     }
 
@@ -656,6 +664,9 @@ fn build_ui(app: &adw::Application) {
     toolbar.set_content(Some(&root));
     let toasts = adw::ToastOverlay::new();
     toasts.set_child(Some(&toolbar));
+    if let Some(message) = ctl.storage_notice.as_deref() {
+        toasts.add_toast(adw::Toast::new(message));
+    }
 
     let window = adw::ApplicationWindow::builder()
         .application(app)

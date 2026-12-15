@@ -10,7 +10,7 @@ use poltergeist_backends::{
 };
 use poltergeist_core::{
     state::new_state, Button, Config, Engine, InputBackend, Mode, MovementStyle, Paths,
-    PowerBackend, SharedConfig, SharedState,
+    PowerBackend, SharedConfig, SharedState, Store,
 };
 use std::{
     sync::{
@@ -75,6 +75,8 @@ struct App {
     simulate: bool,
     dirty_since: Option<Instant>,
     notice: String,
+    storage_notice: Option<String>,
+    _store: Option<Store>,
     paths: Option<Paths>,
     test_clicks: u32,
     test_flash: Option<Instant>,
@@ -88,6 +90,10 @@ impl App {
         let cfg = Config::load_or_create().unwrap_or_default();
         // Create Poltergeist/screenshots and Poltergeist/screen-recordings on first run.
         let paths = Paths::init(cfg.output_root.clone()).ok();
+        let (store, storage_notice) = match Store::open_default() {
+            Ok(store) => (Some(store), None),
+            Err(error) => (None, Some(format!("Local database unavailable: {error}"))),
+        };
         Self {
             cfg: cfg.shared(),
             shared: new_state(),
@@ -96,6 +102,8 @@ impl App {
             simulate: false,
             dirty_since: None,
             notice: String::new(),
+            storage_notice,
+            _store: store,
             paths,
             test_clicks: 0,
             test_flash: None,
@@ -830,7 +838,9 @@ impl eframe::App for App {
             .exact_height(24.0)
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    if self.notice.is_empty() {
+                    if let Some(message) = self.storage_notice.as_deref() {
+                        ui.label(RichText::new(message).color(Color32::from_rgb(255, 200, 60)));
+                    } else if self.notice.is_empty() {
                         ui.label(RichText::new("Ready").weak());
                     } else {
                         ui.label(
