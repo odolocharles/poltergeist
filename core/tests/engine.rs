@@ -119,3 +119,126 @@ fn click_arrives_at_target_then_presses_and_releases_in_order() {
         }
     }
 }
+
+#[test]
+fn stop_during_travel_prevents_a_later_click() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let mut cfg = Config::default();
+    cfg.mode = Mode::Cursor;
+    cfg.min_interval_s = 100.0;
+    cfg.max_interval_s = 100.0;
+    cfg.click.enabled = true;
+    cfg.click.x = 0.1;
+    cfg.click.y = 0.9;
+    cfg.click.min_interval_s = 0.05;
+    cfg.click.max_interval_s = 0.05;
+
+    let shared_cfg = cfg.shared();
+    let state = new_state();
+    let stop = Arc::new(AtomicBool::new(false));
+
+    let (c2, st2, s2) = (shared_cfg, stop.clone(), state.clone());
+    let ev2 = events.clone();
+
+    let handle = thread::spawn(move || {
+        Engine::new(c2, Box::new(Rec(ev2)), Box::new(NoPower), st2, s2)
+            .run()
+            .unwrap();
+    });
+
+    // Wait until the engine has begun travelling toward the click target.
+    let mut travelling = false;
+    for _ in 0..300 {
+        let moves = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| matches!(event, Ev::Move(_, _)))
+            .count();
+
+        if moves >= 3 {
+            travelling = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    assert!(travelling, "engine should begin pointer travel");
+    stop.store(true, Ordering::Relaxed);
+    handle.join().unwrap();
+
+    let recorded = events.lock().unwrap();
+    assert!(
+        !recorded.iter().any(|event| *event == Ev::Press),
+        "no click may occur after Stop during travel"
+    );
+    assert!(!state.lock().unwrap().running);
+}
+
+#[test]
+fn stop_during_button_hold_releases_button_promptly() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let mut cfg = Config::default();
+    cfg.mode = Mode::Cursor;
+    cfg.min_interval_s = 100.0;
+    cfg.max_interval_s = 100.0;
+    cfg.click.enabled = true;
+    cfg.click.x = 0.5;
+    cfg.click.y = 0.5;
+    cfg.click.min_interval_s = 0.05;
+    cfg.click.max_interval_s = 0.05;
+    cfg.click.hold_ms_min = 5000;
+    cfg.click.hold_ms_max = 5000;
+
+    let shared_cfg = cfg.shared();
+    let state = new_state();
+    let stop = Arc::new(AtomicBool::new(false));
+
+    let (c2, st2, s2) = (shared_cfg, stop.clone(), state.clone());
+    let ev2 = events.clone();
+
+    let handle = thread::spawn(move || {
+        Engine::new(c2, Box::new(Rec(ev2)), Box::new(NoPower), st2, s2)
+            .run()
+            .unwrap();
+    });
+
+    // Wait until a button press has actually been recorded.
+    let mut pressed = false;
+    for _ in 0..600 {
+        pressed = events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| *event == Ev::Press);
+
+        if pressed {
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    assert!(pressed, "engine should begin the configured click");
+    let stopped_at = std::time::Instant::now();
+    stop.store(true, Ordering::Relaxed);
+    handle.join().unwrap();
+
+    assert!(
+        stopped_at.elapsed() < Duration::from_secs(1),
+        "Stop should interrupt a long button hold promptly"
+    );
+
+    let recorded = events.lock().unwrap();
+    let press_index = recorded
+        .iter()
+        .position(|event| *event == Ev::Press)
+        .expect("press event must exist");
+
+    assert_eq!(
+        recorded.get(press_index + 1),
+        Some(&Ev::Release),
+        "a successful press must be followed by release"
+    );
+    assert!(!state.lock().unwrap().running);
+    assert!(!state.lock().unwrap().pressed);
+}

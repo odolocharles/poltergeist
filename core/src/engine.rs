@@ -22,6 +22,9 @@ pub struct Engine {
     state: SharedState,
     verbose: bool,
     awake: bool,
+    awake_retry_at: Instant,
+    awake_error_logged: bool,
+    pressed_button: Option<crate::Button>,
     pos: (f32, f32),
     angle: f32,
     clicks_done: u32,
@@ -43,6 +46,9 @@ impl Engine {
             state,
             verbose: false,
             awake: false,
+            awake_retry_at: Instant::now(),
+            awake_error_logged: false,
+            pressed_button: None,
             pos: (0.5, 0.5),
             angle: 0.0,
             clicks_done: 0,
@@ -65,11 +71,21 @@ impl Engine {
         }
         self.log("engine started");
         let result = self.run_loop();
+
+        // Make a final best-effort release if an earlier operation failed.
+        self.release_pressed();
+
         if self.awake {
-            let _ = self.power.release();
+            if let Err(e) = self.power.release() {
+                self.log(&format!("keep-awake release failed: {e}"));
+            }
             self.awake = false;
         }
-        self.lock().running = false;
+
+        {
+            let mut state = self.lock();
+            state.running = false;
+        }
         self.log("engine stopped");
         result
     }
@@ -122,12 +138,16 @@ impl Engine {
             was_clicking = clicks;
 
             if moves && Instant::now() >= next_move {
-                self.do_move(&cfg, &mut rng)?;
+                if !self.do_move(&cfg, &mut rng)? {
+                    break;
+                }
                 next_move = Instant::now() + secs(&mut rng, cfg.min_interval_s, cfg.max_interval_s);
             }
 
             if clicks && Instant::now() >= next_click {
-                self.do_click(&cfg, &mut rng)?;
+                if !self.do_click(&cfg, &mut rng)? {
+                    break;
+                }
                 next_click = Instant::now()
                     + secs(&mut rng, cfg.click.min_interval_s, cfg.click.max_interval_s);
                 if cfg.click.max_clicks > 0 && self.clicks_done >= cfg.click.max_clicks {
@@ -141,11 +161,13 @@ impl Engine {
             }
 
             // Idle (keep-awake only) ticks slowly to save battery.
-            thread::sleep(Duration::from_millis(if moves || clicks {
+            if !self.wait_interruptible(Duration::from_millis(if moves || clicks {
                 20
             } else {
                 250
-            }));
+            })) {
+                break;
+            }
         }
         Ok(())
     }
@@ -153,22 +175,30 @@ impl Engine {
     /// Takes or drops the keep-awake lock to match the current mode.
     fn sync_awake(&mut self, cfg: &Config) {
         let want = matches!(cfg.mode, Mode::KeepAwake | Mode::Both);
-        if want && !self.awake {
+        if want && !self.awake && Instant::now() >= self.awake_retry_at {
             match self.power.inhibit() {
                 Ok(()) => {
                     self.awake = true;
+                    self.awake_error_logged = false;
                     self.log("keep-awake ON");
                 }
                 Err(e) => {
-                    // Avoid retrying and logging every tick.
-                    self.awake = true;
-                    self.log(&format!("keep-awake unavailable: {e}"));
+                    // Retry periodically, without flooding the activity log.
+                    self.awake_retry_at = Instant::now() + Duration::from_secs(5);
+                    if !self.awake_error_logged {
+                        self.log(&format!("keep-awake unavailable: {e}"));
+                        self.awake_error_logged = true;
+                    }
                 }
             }
         } else if !want && self.awake {
-            let _ = self.power.release();
+            match self.power.release() {
+                Ok(()) => self.log("keep-awake OFF"),
+                Err(e) => self.log(&format!("keep-awake release failed: {e}")),
+            }
             self.awake = false;
-            self.log("keep-awake OFF");
+            self.awake_error_logged = false;
+            self.awake_retry_at = Instant::now();
         }
     }
 
@@ -178,7 +208,7 @@ impl Engine {
         s.pos = p;
     }
 
-    fn do_move(&mut self, cfg: &Config, rng: &mut ThreadRng) -> Result<()> {
+    fn do_move(&mut self, cfg: &Config, rng: &mut ThreadRng) -> Result<bool> {
         let r = cfg.radius;
         let target = match cfg.style {
             MovementStyle::Random => (
@@ -195,15 +225,17 @@ impl Engine {
             }
         };
         let target = (target.0.clamp(0.02, 0.98), target.1.clamp(0.02, 0.98));
-        self.travel(target, cfg.humanize, rng)?;
+        if !self.travel(target, cfg.humanize, rng)? {
+            return Ok(false);
+        }
         self.lock().move_count += 1;
-        if rng.gen_bool(cfg.idle_key_chance) {
+        if !self.stopped() && rng.gen_bool(cfg.idle_key_chance) {
             self.input.tap_idle_key()?;
         }
-        Ok(())
+        Ok(!self.stopped())
     }
 
-    fn do_click(&mut self, cfg: &Config, rng: &mut ThreadRng) -> Result<()> {
+    fn do_click(&mut self, cfg: &Config, rng: &mut ThreadRng) -> Result<bool> {
         let c = &cfg.click;
         let mut t = (c.x, c.y);
         if c.scatter > 0.0 {
@@ -212,20 +244,34 @@ impl Engine {
         }
         let t = (t.0.clamp(0.0, 1.0), t.1.clamp(0.0, 1.0));
 
-        self.travel(t, cfg.humanize, rng)?;
-        // Real hands pause briefly after arriving, before pressing.
-        self.nap(rng.gen_range(50..=160));
+        if !self.travel(t, cfg.humanize, rng)? {
+            return Ok(false);
+        }
+
+        // Do not begin a click after cancellation during the pre-click delay.
+        if !self.wait_interruptible(Duration::from_millis(rng.gen_range(50..=160))) {
+            return Ok(false);
+        }
+        if self.stopped() {
+            return Ok(false);
+        }
 
         self.input.press(c.button)?;
+        self.pressed_button = Some(c.button);
         self.lock().pressed = true;
-        // Always release, even if stop was requested mid-press.
-        thread::sleep(Duration::from_millis(
+
+        // Stop interrupts the hold, but a successful press is always released.
+        let completed = self.wait_interruptible(Duration::from_millis(
             rng.gen_range(c.hold_ms_min..=c.hold_ms_max),
         ));
         let released = self.input.release(c.button);
+        if released.is_ok() {
+            self.pressed_button = None;
+            self.lock().pressed = false;
+        }
+
         {
             let mut s = self.lock();
-            s.pressed = false;
             s.click_count += 1;
             s.recent_clicks.push(ClickEvent {
                 x: t.0,
@@ -242,17 +288,18 @@ impl Engine {
             t.0 * 100.0,
             t.1 * 100.0
         ));
-        released
+
+        released.map(|()| completed && !self.stopped())
     }
 
     /// Glides the pointer to `to`. With `humanize`, the path bows slightly and
     /// eases in and out instead of travelling in a perfectly straight line.
-    fn travel(&mut self, to: (f32, f32), humanize: bool, rng: &mut ThreadRng) -> Result<()> {
+    fn travel(&mut self, to: (f32, f32), humanize: bool, rng: &mut ThreadRng) -> Result<bool> {
         let from = self.pos;
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
         let dist = (dx * dx + dy * dy).sqrt();
         if dist < 0.0005 {
-            return Ok(());
+            return Ok(!self.stopped());
         }
         let dur_ms = (150.0 + dist * 900.0).clamp(120.0, 1200.0);
         let steps = (dur_ms / STEP_MS as f32) as u32;
@@ -265,7 +312,7 @@ impl Engine {
 
         for i in 1..=steps {
             if self.stopped() {
-                return Ok(());
+                return Ok(false);
             }
             let t = i as f32 / steps as f32;
             let e = if humanize { t * t * (3.0 - 2.0 * t) } else { t };
@@ -276,16 +323,50 @@ impl Engine {
             );
             self.input.move_to(p.0, p.1)?;
             self.set_pos(p);
-            thread::sleep(Duration::from_millis(STEP_MS));
+            if !self.wait_interruptible(Duration::from_millis(STEP_MS)) {
+                return Ok(false);
+            }
         }
+
+        // Cancellation may arrive after the final step's wait.
+        if self.stopped() {
+            return Ok(false);
+        }
+
         // Land exactly on the target.
         self.input.move_to(to.0, to.1)?;
         self.set_pos(to);
-        Ok(())
+        Ok(!self.stopped())
     }
 
-    fn nap(&self, ms: u64) {
-        thread::sleep(Duration::from_millis(ms));
+    /// Wait in short increments so Stop is handled promptly.
+    fn wait_interruptible(&self, duration: Duration) -> bool {
+        let deadline = Instant::now() + duration;
+        loop {
+            if self.stopped() {
+                return false;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return !self.stopped();
+            }
+            thread::sleep((deadline - now).min(Duration::from_millis(5)));
+        }
+    }
+
+    /// Release a button left held by an interrupted or failed click.
+    fn release_pressed(&mut self) {
+        if let Some(button) = self.pressed_button {
+            match self.input.release(button) {
+                Ok(()) => {
+                    self.pressed_button = None;
+                    self.lock().pressed = false;
+                }
+                Err(e) => {
+                    self.log(&format!("emergency button release failed: {e}"));
+                }
+            }
+        }
     }
 }
 
