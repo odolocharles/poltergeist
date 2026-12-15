@@ -1,6 +1,6 @@
 use poltergeist_core::{
-    state::new_state, Button, Config, Engine, Error, InputBackend, Key, Mode, PowerBackend,
-    Result,
+    state::new_state, Button, Config, Engine, Error, InputBackend, Key, Mode, PauseControl,
+    PowerBackend, Result,
 };
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -330,4 +330,140 @@ fn failed_keep_awake_release_is_retried() {
         release_attempts.load(Ordering::SeqCst) >= 2,
         "a failed release must be retried rather than treated as successful"
     );
+}
+
+#[test]
+fn pause_during_button_hold_releases_once_and_resumes_without_repressing() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+
+    let mut cfg = Config::default();
+    cfg.mode = Mode::Cursor;
+    cfg.min_interval_s = 100.0;
+    cfg.max_interval_s = 100.0;
+    cfg.click.enabled = true;
+    cfg.click.x = 0.5;
+    cfg.click.y = 0.5;
+    cfg.click.min_interval_s = 0.05;
+    cfg.click.max_interval_s = 0.05;
+    cfg.click.hold_ms_min = 5_000;
+    cfg.click.hold_ms_max = 5_000;
+    cfg.click.max_clicks = 1;
+
+    let shared_cfg = cfg.shared();
+    let state = new_state();
+    let stop = Arc::new(AtomicBool::new(false));
+    let pause = Arc::new(PauseControl::new());
+
+    let (cfg2, state2, stop2, pause2) = (
+        shared_cfg.clone(),
+        state.clone(),
+        stop.clone(),
+        pause.clone(),
+    );
+    let events2 = events.clone();
+
+    let handle = thread::spawn(move || {
+        Engine::new(
+            cfg2,
+            Box::new(Rec(events2)),
+            Box::new(NoPower),
+            stop2,
+            state2,
+        )
+        .with_pause_control(pause2)
+        .run()
+        .unwrap();
+    });
+
+    let mut pressed = false;
+    for _ in 0..600 {
+        pressed = events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| *event == Ev::Press);
+        if pressed {
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(pressed, "engine should begin the configured click");
+
+    pause.pause();
+
+    let mut paused = false;
+    for _ in 0..200 {
+        paused = state.lock().unwrap().paused;
+        if paused {
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(paused, "engine should publish its paused state");
+
+    {
+        let recorded = events.lock().unwrap();
+        let press_index = recorded
+            .iter()
+            .position(|event| *event == Ev::Press)
+            .expect("press event must exist");
+
+        assert_eq!(
+            recorded.get(press_index + 1),
+            Some(&Ev::Release),
+            "pause must release the held button immediately"
+        );
+        assert_eq!(
+            recorded.iter().filter(|event| **event == Ev::Press).count(),
+            1,
+            "there must be only one press"
+        );
+        assert_eq!(
+            recorded
+                .iter()
+                .filter(|event| **event == Ev::Release)
+                .count(),
+            1,
+            "pause cleanup must release the button exactly once"
+        );
+    }
+
+    pause.resume();
+
+    let mut completed = false;
+    for _ in 0..1_200 {
+        completed = state.lock().unwrap().click_count == 1;
+        if completed {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    stop.store(true, Ordering::Relaxed);
+    handle.join().unwrap();
+
+    assert!(
+        completed,
+        "the interrupted click should finish after resume"
+    );
+
+    let recorded = events.lock().unwrap();
+    assert_eq!(
+        recorded.iter().filter(|event| **event == Ev::Press).count(),
+        1,
+        "resuming must not send a second press"
+    );
+    assert_eq!(
+        recorded
+            .iter()
+            .filter(|event| **event == Ev::Release)
+            .count(),
+        1,
+        "resuming must not send a duplicate release"
+    );
+
+    let final_state = state.lock().unwrap();
+    assert!(!final_state.running);
+    assert!(!final_state.paused);
+    assert!(!final_state.pressed);
 }

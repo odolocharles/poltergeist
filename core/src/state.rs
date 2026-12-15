@@ -15,6 +15,8 @@ pub struct ClickEvent {
 #[derive(Default)]
 pub struct Shared {
     pub running: bool,
+    pub paused: bool,
+    pub manually_paused: bool,
     /// Normalized pointer position (0..1).
     pub pos: (f32, f32),
     pub pressed: bool,

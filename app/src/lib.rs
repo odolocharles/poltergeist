@@ -9,8 +9,8 @@ use poltergeist_backends::{
     NativeInput, NativePower,
 };
 use poltergeist_core::{
-    state::new_state, Button, Config, Engine, InputBackend, Mode, MovementStyle, Paths, ScrollMode,
-    PowerBackend, SharedConfig, SharedState, Store,
+    state::new_state, Button, Config, Engine, InputBackend, Mode, MovementStyle, Paths,
+    PowerBackend, ScrollMode, SharedConfig, SharedState, Store,
 };
 use std::{
     sync::{
@@ -266,10 +266,7 @@ impl App {
             egui::Slider::new(&mut cfg.scroll.wheel_steps_per_action, 1..=20)
                 .text("wheel steps per action"),
         );
-        ui.add(
-            egui::Slider::new(&mut cfg.scroll.pages_per_action, 1..=5)
-                .text("pages per action"),
-        );
+        ui.add(egui::Slider::new(&mut cfg.scroll.pages_per_action, 1..=5).text("pages per action"));
         ui.horizontal(|ui| {
             ui.selectable_value(&mut cfg.scroll.mode, ScrollMode::Wheel, "Wheel");
             ui.selectable_value(&mut cfg.scroll.mode, ScrollMode::Page, "Page");

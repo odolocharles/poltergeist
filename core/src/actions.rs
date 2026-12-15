@@ -90,8 +90,7 @@ impl ActionExecutor {
     ) -> Result<()> {
         self.check_active()?;
 
-        let scale = config.wheel_steps_per_action as f64
-            * config.multiplier as f64;
+        let scale = config.wheel_steps_per_action as f64 * config.multiplier as f64;
 
         let horizontal = if config.horizontal_enabled {
             scaled_scroll_component(horizontal, scale)
@@ -148,6 +147,16 @@ impl ActionExecutor {
 
     pub fn release_button(&mut self, button: Button) -> Result<()> {
         self.release_held(HeldInput::Button(button))
+    }
+
+    /// Release a button only if this executor still tracks it as held.
+    /// This is safe after pause cleanup has already released all inputs.
+    pub fn release_button_if_held(&mut self, button: Button) -> Result<()> {
+        if self.contains(HeldInput::Button(button)) {
+            self.release_held(HeldInput::Button(button))
+        } else {
+            Ok(())
+        }
     }
 
     pub fn click(&mut self, button: Button) -> Result<()> {

@@ -7,15 +7,19 @@ pub mod backend;
 pub mod config;
 pub mod engine;
 pub mod paths;
+pub mod pause;
 pub mod state;
 pub mod storage;
 
 pub use actions::ActionExecutor;
 pub use artifacts::{ArtifactInfo, ArtifactStore, StorageUsage};
 pub use backend::{Button, InputBackend, Key, PowerBackend};
-pub use config::{ClickConfig, Config, Mode, MovementStyle, ScrollConfig, ScrollMode, SharedConfig};
+pub use config::{
+    ClickConfig, Config, Mode, MovementStyle, ScrollConfig, ScrollMode, SharedConfig,
+};
 pub use engine::Engine;
 pub use paths::Paths;
+pub use pause::PauseControl;
 pub use state::{ClickEvent, Shared, SharedState};
 pub use storage::{
     Application, ExecutionRecord, MonitoringTarget, Permission, Schedule, StorageBudgetStatus,

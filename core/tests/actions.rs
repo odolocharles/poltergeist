@@ -169,9 +169,7 @@ impl FaultInput {
     fn new(failures: &[&str]) -> Self {
         Self {
             events: Arc::new(Mutex::new(Vec::new())),
-            failures: Arc::new(Mutex::new(
-                failures.iter().map(|s| s.to_string()).collect()
-            )),
+            failures: Arc::new(Mutex::new(failures.iter().map(|s| s.to_string()).collect())),
         }
     }
 
@@ -181,9 +179,9 @@ impl FaultInput {
         let mut failures = self.failures.lock().unwrap();
         if let Some(index) = failures.iter().position(|failure| *failure == event) {
             failures.remove(index);
-            return Err(poltergeist_core::Error::Backend(
-                format!("injected failure: {event}")
-            ));
+            return Err(poltergeist_core::Error::Backend(format!(
+                "injected failure: {event}"
+            )));
         }
 
         Ok(())
@@ -220,30 +218,21 @@ impl InputBackend for FaultInput {
     }
 }
 
-fn fault_executor(
-    failures: &[&str],
-) -> (ActionExecutor, Arc<Mutex<Vec<String>>>) {
+fn fault_executor(failures: &[&str]) -> (ActionExecutor, Arc<Mutex<Vec<String>>>) {
     let stop = Arc::new(AtomicBool::new(false));
     let input = FaultInput::new(failures);
     let events = input.events.clone();
 
-    (
-        ActionExecutor::new(Box::new(input), stop),
-        events,
-    )
+    (ActionExecutor::new(Box::new(input), stop), events)
 }
 
 #[test]
 fn failed_button_press_and_failed_cleanup_remain_tracked_for_finish() {
-    let (mut executor, events) =
-        fault_executor(&["press:Left", "release:Left"]);
+    let (mut executor, events) = fault_executor(&["press:Left", "release:Left"]);
 
     assert!(executor.press_button(Button::Left).is_err());
 
-    assert_eq!(
-        recorded(&events),
-        vec!["press:Left", "release:Left"]
-    );
+    assert_eq!(recorded(&events), vec!["press:Left", "release:Left"]);
 
     // The failed cleanup must be retried during finish.
     executor.finish().unwrap();
@@ -256,8 +245,7 @@ fn failed_button_press_and_failed_cleanup_remain_tracked_for_finish() {
 
 #[test]
 fn failed_key_down_and_failed_cleanup_remain_tracked_for_finish() {
-    let (mut executor, events) =
-        fault_executor(&["down:A", "up:A"]);
+    let (mut executor, events) = fault_executor(&["down:A", "up:A"]);
 
     assert!(executor.key_down(Key::A).is_err());
 
@@ -265,10 +253,7 @@ fn failed_key_down_and_failed_cleanup_remain_tracked_for_finish() {
 
     executor.finish().unwrap();
 
-    assert_eq!(
-        recorded(&events),
-        vec!["down:A", "up:A", "up:A"]
-    );
+    assert_eq!(recorded(&events), vec!["down:A", "up:A", "up:A"]);
 }
 
 #[test]
@@ -281,10 +266,7 @@ fn failed_key_tap_release_is_retried_during_finish() {
 
     executor.finish().unwrap();
 
-    assert_eq!(
-        recorded(&events),
-        vec!["down:A", "up:A", "up:A"]
-    );
+    assert_eq!(recorded(&events), vec!["down:A", "up:A", "up:A"]);
 }
 
 #[test]
@@ -294,8 +276,5 @@ fn idle_key_tap_uses_tracked_shift_press_and_release() {
     executor.tap_idle_key().unwrap();
     executor.finish().unwrap();
 
-    assert_eq!(
-        recorded(&events),
-        vec!["down:Shift", "up:Shift"]
-    );
+    assert_eq!(recorded(&events), vec!["down:Shift", "up:Shift"]);
 }

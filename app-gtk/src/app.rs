@@ -5,8 +5,8 @@ use poltergeist_backends::{
     NativeInput, NativePower,
 };
 use poltergeist_core::{
-    state::new_state, Button, Config, Engine, InputBackend, Mode, MovementStyle, Paths, ScrollMode,
-    PowerBackend, SharedConfig, SharedState, Store,
+    state::new_state, Button, Config, Engine, InputBackend, Mode, MovementStyle, Paths,
+    PowerBackend, ScrollMode, SharedConfig, SharedState, Store,
 };
 use std::{
     cell::{Cell, RefCell},

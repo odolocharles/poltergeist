@@ -3,7 +3,11 @@ use poltergeist_core::{InputBackend, Key};
 use std::{thread, time::Duration};
 
 fn main() {
-    if std::env::var("POLTERGEIST_CONFIRM_REAL_INPUT").ok().as_deref() != Some("YES") {
+    if std::env::var("POLTERGEIST_CONFIRM_REAL_INPUT")
+        .ok()
+        .as_deref()
+        != Some("YES")
+    {
         println!("Real input disabled. Set POLTERGEIST_CONFIRM_REAL_INPUT=YES to authorize.");
         return;
     }

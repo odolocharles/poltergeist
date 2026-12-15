@@ -1,6 +1,6 @@
 use crate::{
-    state::ClickEvent, ActionExecutor, Config, InputBackend, Mode, MovementStyle, PowerBackend,
-    Result, SharedConfig, SharedState,
+    state::ClickEvent, ActionExecutor, Config, InputBackend, Mode, MovementStyle, PauseControl,
+    PowerBackend, Result, SharedConfig, SharedState,
 };
 use rand::{rngs::ThreadRng, Rng};
 use std::{
@@ -19,6 +19,7 @@ pub struct Engine {
     actions: ActionExecutor,
     power: Box<dyn PowerBackend + Send>,
     stop: Arc<AtomicBool>,
+    pause: Arc<PauseControl>,
     state: SharedState,
     verbose: bool,
     awake: bool,
@@ -42,6 +43,7 @@ impl Engine {
             actions: ActionExecutor::new(input, stop.clone()),
             power,
             stop,
+            pause: Arc::new(PauseControl::default()),
             state,
             verbose: false,
             awake: false,
@@ -51,6 +53,12 @@ impl Engine {
             angle: 0.0,
             clicks_done: 0,
         }
+    }
+
+    /// Share a pause controller with the UI and activity monitor.
+    pub fn with_pause_control(mut self, pause: Arc<PauseControl>) -> Self {
+        self.pause = pause;
+        self
     }
 
     /// Also print log lines to stderr (used by the CLI).
@@ -94,6 +102,8 @@ impl Engine {
         {
             let mut state = self.lock();
             state.running = false;
+            state.paused = false;
+            state.manually_paused = false;
         }
         self.log("engine stopped");
 
@@ -134,6 +144,9 @@ impl Engine {
         let mut positioned = false;
 
         while !self.stopped() {
+            if !self.wait_interruptible(Duration::ZERO) {
+                break;
+            }
             let cfg = self.snapshot_cfg();
             self.sync_awake(&cfg);
 
@@ -288,7 +301,7 @@ impl Engine {
         let completed = self.wait_interruptible(Duration::from_millis(
             rng.gen_range(c.hold_ms_min..=c.hold_ms_max),
         ));
-        let released = self.actions.release_button(c.button);
+        let released = self.actions.release_button_if_held(c.button);
         if released.is_ok() {
             self.lock().pressed = false;
         }
@@ -334,7 +347,7 @@ impl Engine {
         let (nx, ny) = (-dy / dist, dx / dist);
 
         for i in 1..=steps {
-            if self.stopped() {
+            if !self.wait_interruptible(Duration::ZERO) {
                 return Ok(false);
             }
             let t = i as f32 / steps as f32;
@@ -356,23 +369,94 @@ impl Engine {
             return Ok(false);
         }
 
+        // Do not send the final movement if a pause arrived at the end of travel.
+        if !self.wait_interruptible(Duration::ZERO) {
+            return Ok(false);
+        }
+
         // Land exactly on the target.
         self.actions.move_cursor_to(to.0, to.1)?;
         self.set_pos(to);
         Ok(!self.stopped())
     }
 
-    /// Wait in short increments so Stop is handled promptly.
-    fn wait_interruptible(&self, duration: Duration) -> bool {
-        let deadline = Instant::now() + duration;
+    /// Wait in short increments, honoring Stop and both pause modes.
+    /// Held native inputs are released immediately when entering a pause.
+    fn wait_interruptible(&mut self, duration: Duration) -> bool {
+        let mut deadline = Instant::now() + duration;
+        let mut pause_announced = false;
+        let mut release_retry_at = Instant::now();
+
         loop {
             if self.stopped() {
                 return false;
             }
+
+            if self.pause.is_paused() {
+                if !pause_announced {
+                    let result = self.actions.release_all();
+
+                    {
+                        let mut state = self.lock();
+                        state.paused = true;
+                        state.manually_paused = self.pause.is_manually_paused();
+                        if result.is_ok() {
+                            state.pressed = false;
+                        }
+                    }
+
+                    self.log(if self.pause.is_manually_paused() {
+                        "manually paused; waiting for Resume"
+                    } else {
+                        "automatically paused; waiting for user inactivity"
+                    });
+
+                    if let Err(error) = result {
+                        self.log(&format!("input release failed during pause: {error}"));
+                    }
+
+                    pause_announced = true;
+                    release_retry_at = Instant::now() + Duration::from_millis(100);
+                } else {
+                    let manual = self.pause.is_manually_paused();
+                    self.lock().manually_paused = manual;
+
+                    // Retry failed releases while paused; never leave a held
+                    // key or button unreleased merely because one attempt failed.
+                    if Instant::now() >= release_retry_at {
+                        match self.actions.release_all() {
+                            Ok(()) => self.lock().pressed = false,
+                            Err(error) => {
+                                self.log(&format!("input release retry failed: {error}"));
+                            }
+                        }
+                        release_retry_at = Instant::now() + Duration::from_millis(250);
+                    }
+                }
+
+                thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+
+            if pause_announced {
+                {
+                    let mut state = self.lock();
+                    state.paused = false;
+                    state.manually_paused = false;
+                    state.pressed = false;
+                }
+                self.log("automation resumed");
+                pause_announced = false;
+
+                // Start the interrupted wait again after resuming.
+                deadline = Instant::now() + duration;
+            }
+
             let now = Instant::now();
             if now >= deadline {
                 return !self.stopped();
             }
+
             thread::sleep((deadline - now).min(Duration::from_millis(5)));
         }
     }

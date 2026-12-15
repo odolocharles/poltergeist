@@ -4,14 +4,35 @@ use std::{thread, time::Duration};
 
 fn type_test_line(input: &mut NativeInput) -> Result<(), Box<dyn std::error::Error>> {
     let keys = [
-        Key::P, Key::O, Key::L, Key::T, Key::E, Key::R,
-        Key::G, Key::E, Key::I, Key::S, Key::T,
+        Key::P,
+        Key::O,
+        Key::L,
+        Key::T,
+        Key::E,
+        Key::R,
+        Key::G,
+        Key::E,
+        Key::I,
+        Key::S,
+        Key::T,
         Key::Space,
-        Key::N, Key::A, Key::T, Key::I, Key::V, Key::E,
+        Key::N,
+        Key::A,
+        Key::T,
+        Key::I,
+        Key::V,
+        Key::E,
         Key::Space,
-        Key::I, Key::N, Key::P, Key::U, Key::T,
+        Key::I,
+        Key::N,
+        Key::P,
+        Key::U,
+        Key::T,
         Key::Space,
-        Key::T, Key::E, Key::S, Key::T,
+        Key::T,
+        Key::E,
+        Key::S,
+        Key::T,
     ];
 
     for key in keys {
@@ -23,7 +44,11 @@ fn type_test_line(input: &mut NativeInput) -> Result<(), Box<dyn std::error::Err
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    if std::env::var("POLTERGEIST_CONFIRM_REAL_INPUT").ok().as_deref() != Some("YES") {
+    if std::env::var("POLTERGEIST_CONFIRM_REAL_INPUT")
+        .ok()
+        .as_deref()
+        != Some("YES")
+    {
         println!("Real input is disabled.");
         println!("Set POLTERGEIST_CONFIRM_REAL_INPUT=YES to authorize this test.");
         return Ok(());

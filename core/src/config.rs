@@ -68,7 +68,6 @@ impl ScrollConfig {
     }
 }
 
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ClickConfig {

@@ -1,7 +1,7 @@
 use evdev::{
     uinput::{VirtualDevice, VirtualDeviceBuilder},
-    AbsInfo, AbsoluteAxisType, AttributeSet, EventType, InputEvent, Key, PropType, RelativeAxisType,
-    UinputAbsSetup,
+    AbsInfo, AbsoluteAxisType, AttributeSet, EventType, InputEvent, Key, PropType,
+    RelativeAxisType, UinputAbsSetup,
 };
 use poltergeist_core::{Button, Error, InputBackend, Key as ActionKey, PowerBackend, Result};
 use std::process::{Child, Command, Stdio};
