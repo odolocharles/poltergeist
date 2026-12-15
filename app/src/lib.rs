@@ -9,7 +9,7 @@ use poltergeist_backends::{
     NativeInput, NativePower,
 };
 use poltergeist_core::{
-    state::new_state, Button, Config, Engine, InputBackend, Mode, MovementStyle, Paths,
+    state::new_state, Button, Config, Engine, InputBackend, Mode, MovementStyle, Paths, ScrollMode,
     PowerBackend, SharedConfig, SharedState, Store,
 };
 use std::{
@@ -252,6 +252,32 @@ impl App {
         ui.add(egui::Slider::new(&mut cfg.radius, 0.01..=0.5).text("range"));
         ui.checkbox(&mut cfg.humanize, "Human-like curved paths");
         ui.add(egui::Slider::new(&mut cfg.idle_key_chance, 0.0..=1.0).text("idle key tap chance"));
+
+        ui.add_space(10.0);
+        ui.separator();
+        ui.label(RichText::new("Scrolling").strong());
+
+        ui.add(
+            egui::Slider::new(&mut cfg.scroll.multiplier, 0.25..=5.0)
+                .text("scroll amount multiplier")
+                .suffix("x"),
+        );
+        ui.add(
+            egui::Slider::new(&mut cfg.scroll.wheel_steps_per_action, 1..=20)
+                .text("wheel steps per action"),
+        );
+        ui.add(
+            egui::Slider::new(&mut cfg.scroll.pages_per_action, 1..=5)
+                .text("pages per action"),
+        );
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut cfg.scroll.mode, ScrollMode::Wheel, "Wheel");
+            ui.selectable_value(&mut cfg.scroll.mode, ScrollMode::Page, "Page");
+        });
+        ui.checkbox(
+            &mut cfg.scroll.horizontal_enabled,
+            "Enable horizontal scrolling",
+        );
 
         ui.add_space(10.0);
         ui.separator();

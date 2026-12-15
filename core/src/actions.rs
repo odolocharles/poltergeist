@@ -1,4 +1,4 @@
-use crate::{Button, Error, InputBackend, Key, Result};
+use crate::{Button, Error, InputBackend, Key, Result, ScrollConfig, ScrollMode};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -71,9 +71,53 @@ impl ActionExecutor {
         Ok(())
     }
 
-    pub fn scroll(&mut self, horizontal: i32, vertical: i32) -> Result<()> {
+    /// Execute one configured scroll action.
+    ///
+    /// In wheel mode, the requested direction is multiplied by the configured
+    /// wheel-step amount and multiplier. In page mode, vertical movement uses
+    /// actual PageUp/PageDown key presses. Horizontal movement remains wheel-based.
+    pub fn scroll_configured(
+        &mut self,
+        config: &ScrollConfig,
+        horizontal: i32,
+        vertical: i32,
+    ) -> Result<()> {
         self.check_active()?;
-        self.input.scroll(horizontal, vertical)
+
+        let scale = config.wheel_steps_per_action as f64
+            * config.multiplier as f64;
+
+        let horizontal = if config.horizontal_enabled {
+            scaled_scroll_component(horizontal, scale)
+        } else {
+            0
+        };
+
+        match config.mode {
+            ScrollMode::Wheel => {
+                let vertical = scaled_scroll_component(vertical, scale);
+                self.input.scroll(horizontal, vertical)
+            }
+            ScrollMode::Page => {
+                if horizontal != 0 {
+                    self.input.scroll(horizontal, 0)?;
+                }
+
+                if vertical != 0 {
+                    let key = if vertical > 0 {
+                        Key::PageUp
+                    } else {
+                        Key::PageDown
+                    };
+
+                    for _ in 0..config.pages_per_action {
+                        self.tap_key(key)?;
+                    }
+                }
+
+                Ok(())
+            }
+        }
     }
 
     pub fn press_button(&mut self, button: Button) -> Result<()> {
@@ -235,6 +279,15 @@ impl Drop for ActionExecutor {
     fn drop(&mut self) {
         let _ = self.release_all();
     }
+}
+
+fn scaled_scroll_component(direction: i32, scale: f64) -> i32 {
+    if direction == 0 {
+        return 0;
+    }
+
+    let scaled = (direction as f64 * scale).round();
+    scaled.clamp(i32::MIN as f64, i32::MAX as f64) as i32
 }
 
 fn combine_errors(primary: Error, cleanup: Option<Error>) -> Error {

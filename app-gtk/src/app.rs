@@ -5,7 +5,7 @@ use poltergeist_backends::{
     NativeInput, NativePower,
 };
 use poltergeist_core::{
-    state::new_state, Button, Config, Engine, InputBackend, Mode, MovementStyle, Paths,
+    state::new_state, Button, Config, Engine, InputBackend, Mode, MovementStyle, Paths, ScrollMode,
     PowerBackend, SharedConfig, SharedState, Store,
 };
 use std::{
@@ -334,6 +334,69 @@ fn build_ui(app: &adw::Application) {
         "Human-like curved paths",
         |c| c.humanize,
         |c, v| c.humanize = v,
+        &mut syncers,
+    );
+    page.add(&g);
+
+    let g = adw::PreferencesGroup::new();
+    g.set_title("Scrolling");
+
+    bind_spin(
+        &ctl,
+        &g,
+        "Scroll amount multiplier",
+        (0.25, 5.0, 0.25),
+        2,
+        1.0,
+        |c| c.scroll.multiplier as f64,
+        |c, v| c.scroll.multiplier = v as f32,
+        &mut syncers,
+    );
+    bind_spin(
+        &ctl,
+        &g,
+        "Wheel steps per action",
+        (1.0, 20.0, 1.0),
+        0,
+        1.0,
+        |c| c.scroll.wheel_steps_per_action as f64,
+        |c, v| c.scroll.wheel_steps_per_action = v as i32,
+        &mut syncers,
+    );
+    bind_spin(
+        &ctl,
+        &g,
+        "Pages per action",
+        (1.0, 5.0, 1.0),
+        0,
+        1.0,
+        |c| c.scroll.pages_per_action as f64,
+        |c, v| c.scroll.pages_per_action = v as u32,
+        &mut syncers,
+    );
+    bind_combo(
+        &ctl,
+        &g,
+        "Scroll mode",
+        &["Wheel", "Page"],
+        |c| match c.scroll.mode {
+            ScrollMode::Wheel => 0,
+            ScrollMode::Page => 1,
+        },
+        |c, v| {
+            c.scroll.mode = if v == 1 {
+                ScrollMode::Page
+            } else {
+                ScrollMode::Wheel
+            }
+        },
+    );
+    bind_switch(
+        &ctl,
+        &g,
+        "Enable horizontal scrolling",
+        |c| c.scroll.horizontal_enabled,
+        |c, v| c.scroll.horizontal_enabled = v,
         &mut syncers,
     );
     page.add(&g);
