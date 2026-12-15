@@ -1,15 +1,27 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::{path::Path, sync::Mutex};
+use sha2::{Digest, Sha256};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
+};
+
+use crate::artifacts::ArtifactStore;
 
 use crate::{Error, Result};
 
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 2;
+const COMPRESSED_RESULT_THRESHOLD: usize = 4 * 1024;
+static MEMORY_STORE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Persistent local database. A single connection is protected by a mutex
 /// so callers can safely share the store between application components.
 pub struct Store {
     connection: Mutex<Connection>,
+    artifacts: ArtifactStore,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -86,8 +98,10 @@ pub struct ExecutionRecord {
 impl Store {
     /// Open or create a persistent database at the supplied path.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let connection = Connection::open(path)?;
-        Self::from_connection(connection)
+        let database_path = path.as_ref();
+        let connection = Connection::open(database_path)?;
+        let artifact_root = database_path.with_extension("artifacts");
+        Self::from_connection(connection, artifact_root)
     }
 
     /// Open the application's canonical persistent database.
@@ -105,18 +119,25 @@ impl Store {
     /// Create an in-memory database. Useful for isolated tests.
     pub fn in_memory() -> Result<Self> {
         let connection = Connection::open_in_memory()?;
-        Self::from_connection(connection)
+        let counter = MEMORY_STORE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let artifact_root = std::env::temp_dir().join(format!(
+            "poltergeist-memory-artifacts-{}-{counter}",
+            std::process::id()
+        ));
+        Self::from_connection(connection, artifact_root)
     }
 
-    fn from_connection(connection: Connection) -> Result<Self> {
+    fn from_connection(connection: Connection, artifact_root: PathBuf) -> Result<Self> {
         connection.execute_batch(
             "PRAGMA foreign_keys = ON;
              PRAGMA journal_mode = WAL;
              PRAGMA busy_timeout = 5000;",
         )?;
 
+        let artifacts = ArtifactStore::new(artifact_root)?;
         let store = Self {
             connection: Mutex::new(connection),
+            artifacts,
         };
 
         store.migrate()?;
@@ -224,6 +245,28 @@ impl Store {
                     ON execution_history(started_at);
 
                 PRAGMA user_version = 1;
+                ",
+            )?;
+
+            tx.commit()?;
+        }
+
+        if current < 2 {
+            let tx = connection.transaction()?;
+
+            tx.execute_batch(
+                "
+                CREATE TABLE execution_artifacts (
+                    execution_id TEXT PRIMARY KEY NOT NULL,
+                    artifact_id TEXT NOT NULL UNIQUE,
+                    original_size INTEGER NOT NULL,
+                    compressed_size INTEGER NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY(execution_id) REFERENCES execution_history(id)
+                        ON DELETE CASCADE
+                );
+
+                PRAGMA user_version = 2;
                 ",
             )?;
 
@@ -873,33 +916,53 @@ impl Store {
         Ok(())
     }
 
-    /// Retrieve an execution record by ID.
+    /// Retrieve an execution record by ID, transparently loading a
+    /// compressed result when one is attached to the execution.
     pub fn get_execution_record(&self, id: &str) -> Result<Option<ExecutionRecord>> {
         let connection = self
             .connection
             .lock()
             .map_err(|_| Error::Storage("database lock poisoned".into()))?;
 
-        Ok(connection
+        let saved: Option<(ExecutionRecord, Option<String>)> = connection
             .query_row(
-                "SELECT id, workflow_id, status, started_at, finished_at, result_json
-                 FROM execution_history WHERE id = ?1",
+                "SELECT e.id, e.workflow_id, e.status, e.started_at,
+                        e.finished_at, e.result_json, a.artifact_id
+                 FROM execution_history e
+                 LEFT JOIN execution_artifacts a ON a.execution_id = e.id
+                 WHERE e.id = ?1",
                 [id],
                 |row| {
-                    Ok(ExecutionRecord {
-                        id: row.get(0)?,
-                        workflow_id: row.get(1)?,
-                        status: row.get(2)?,
-                        started_at: row.get(3)?,
-                        finished_at: row.get(4)?,
-                        result_json: row.get(5)?,
-                    })
+                    Ok((
+                        ExecutionRecord {
+                            id: row.get(0)?,
+                            workflow_id: row.get(1)?,
+                            status: row.get(2)?,
+                            started_at: row.get(3)?,
+                            finished_at: row.get(4)?,
+                            result_json: row.get(5)?,
+                        },
+                        row.get(6)?,
+                    ))
                 },
             )
-            .optional()?)
+            .optional()?;
+
+        match saved {
+            Some((mut record, Some(artifact_id))) => {
+                record.result_json = String::from_utf8(self.artifacts.read(&artifact_id)?)
+                    .map_err(|error| {
+                        Error::Storage(format!("execution result is not valid UTF-8: {error}"))
+                    })?;
+                Ok(Some(record))
+            }
+            Some((record, None)) => Ok(Some(record)),
+            None => Ok(None),
+        }
     }
 
     /// List recent execution records, newest first, up to the supplied limit.
+    /// Compressed result payloads are transparently loaded.
     pub fn list_execution_records(&self, limit: u32) -> Result<Vec<ExecutionRecord>> {
         let connection = self
             .connection
@@ -907,29 +970,51 @@ impl Store {
             .map_err(|_| Error::Storage("database lock poisoned".into()))?;
 
         let mut statement = connection.prepare(
-            "SELECT id, workflow_id, status, started_at, finished_at, result_json
-             FROM execution_history
-             ORDER BY started_at DESC, id
+            "SELECT e.id, e.workflow_id, e.status, e.started_at,
+                    e.finished_at, e.result_json, a.artifact_id
+             FROM execution_history e
+             LEFT JOIN execution_artifacts a ON a.execution_id = e.id
+             ORDER BY e.started_at DESC, e.id
              LIMIT ?1",
         )?;
 
         let rows = statement.query_map([i64::from(limit)], |row| {
-            Ok(ExecutionRecord {
-                id: row.get(0)?,
-                workflow_id: row.get(1)?,
-                status: row.get(2)?,
-                started_at: row.get(3)?,
-                finished_at: row.get(4)?,
-                result_json: row.get(5)?,
-            })
+            Ok((
+                ExecutionRecord {
+                    id: row.get(0)?,
+                    workflow_id: row.get(1)?,
+                    status: row.get(2)?,
+                    started_at: row.get(3)?,
+                    finished_at: row.get(4)?,
+                    result_json: row.get(5)?,
+                },
+                row.get::<_, Option<String>>(6)?,
+            ))
         })?;
 
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let saved = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(statement);
+
+        let mut records = Vec::with_capacity(saved.len());
+
+        for (mut record, artifact_id) in saved {
+            if let Some(artifact_id) = artifact_id {
+                record.result_json = String::from_utf8(self.artifacts.read(&artifact_id)?)
+                    .map_err(|error| {
+                        Error::Storage(format!("execution result is not valid UTF-8: {error}"))
+                    })?;
+            }
+            records.push(record);
+        }
+
+        Ok(records)
     }
 
     /// Finish an execution that has not already been completed.
     ///
-    /// Returns false if the execution does not exist or is already finished.
+    /// Large result payloads are stored as compressed artifacts. The database
+    /// reference is committed only after the artifact has been written and
+    /// verified. Returns false if the execution is missing or already finished.
     pub fn finish_execution(
         &self,
         id: &str,
@@ -937,19 +1022,90 @@ impl Store {
         finished_at: &str,
         result_json: &str,
     ) -> Result<bool> {
-        let connection = self
+        if status.trim().is_empty() {
+            return Err(Error::Storage("execution status cannot be empty".into()));
+        }
+
+        if finished_at.trim().is_empty() {
+            return Err(Error::Storage(
+                "execution completion timestamp cannot be empty".into(),
+            ));
+        }
+
+        let mut connection = self
             .connection
             .lock()
             .map_err(|_| Error::Storage("database lock poisoned".into()))?;
 
-        let changed = connection.execute(
-            "UPDATE execution_history
-             SET status = ?2, finished_at = ?3, result_json = ?4
-             WHERE id = ?1 AND finished_at IS NULL",
-            params![id, status, finished_at, result_json],
-        )?;
+        let mut created_artifact_id: Option<String> = None;
 
-        Ok(changed > 0)
+        let outcome = (|| -> Result<bool> {
+            let tx = connection.transaction()?;
+
+            let unfinished: Option<Option<String>> = tx
+                .query_row(
+                    "SELECT finished_at FROM execution_history WHERE id = ?1",
+                    [id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+
+            if !matches!(unfinished, Some(None)) {
+                return Ok(false);
+            }
+
+            if result_json.len() >= COMPRESSED_RESULT_THRESHOLD {
+                let artifact_id = execution_artifact_id(id);
+                let info = self.artifacts.write(&artifact_id, result_json.as_bytes())?;
+                created_artifact_id = Some(artifact_id.clone());
+
+                // Verify the stored bytes before creating a database reference.
+                let verified = self.artifacts.read(&artifact_id)?;
+                if verified != result_json.as_bytes() {
+                    return Err(Error::Storage(
+                        "compressed execution result failed verification".into(),
+                    ));
+                }
+
+                tx.execute(
+                    "UPDATE execution_history
+                     SET status = ?2, finished_at = ?3, result_json = '{}'
+                     WHERE id = ?1 AND finished_at IS NULL",
+                    params![id, status, finished_at],
+                )?;
+
+                tx.execute(
+                    "INSERT INTO execution_artifacts
+                     (execution_id, artifact_id, original_size, compressed_size, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        id,
+                        artifact_id,
+                        info.original_size as i64,
+                        info.compressed_size as i64,
+                        finished_at
+                    ],
+                )?;
+            } else {
+                tx.execute(
+                    "UPDATE execution_history
+                     SET status = ?2, finished_at = ?3, result_json = ?4
+                     WHERE id = ?1 AND finished_at IS NULL",
+                    params![id, status, finished_at, result_json],
+                )?;
+            }
+
+            tx.commit()?;
+            Ok(true)
+        })();
+
+        if outcome.is_err() {
+            if let Some(artifact_id) = created_artifact_id {
+                let _ = self.artifacts.delete(&artifact_id);
+            }
+        }
+
+        outcome
     }
 
     pub fn workflow_count(&self) -> Result<u64> {
@@ -963,4 +1119,16 @@ impl Store {
 
         Ok(count as u64)
     }
+}
+
+fn execution_artifact_id(execution_id: &str) -> String {
+    let digest = Sha256::digest(execution_id.as_bytes());
+    let mut encoded = String::with_capacity(64);
+
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut encoded, "{byte:02x}");
+    }
+
+    format!("execution-{encoded}")
 }

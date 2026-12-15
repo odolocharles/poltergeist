@@ -1,6 +1,7 @@
 //! Poltergeist core: config, storage paths, backend traits, shared state and the
 //! action engine. No OS-specific code lives here, and nothing here touches the network.
 
+pub mod artifacts;
 pub mod backend;
 pub mod config;
 pub mod engine;
@@ -8,6 +9,7 @@ pub mod paths;
 pub mod state;
 pub mod storage;
 
+pub use artifacts::{ArtifactInfo, ArtifactStore, StorageUsage};
 pub use backend::{Button, InputBackend, PowerBackend};
 pub use config::{ClickConfig, Config, Mode, MovementStyle, SharedConfig};
 pub use engine::Engine;

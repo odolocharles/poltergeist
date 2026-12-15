@@ -15,7 +15,7 @@ fn workflow() -> Workflow {
 fn database_initializes_expected_schema() {
     let store = Store::in_memory().unwrap();
 
-    assert_eq!(store.schema_version().unwrap(), 1);
+    assert_eq!(store.schema_version().unwrap(), 2);
     assert_eq!(store.workflow_count().unwrap(), 0);
 }
 
@@ -68,7 +68,7 @@ fn database_persists_records_after_reopening() {
     {
         let store = Store::open(&path).unwrap();
 
-        assert_eq!(store.schema_version().unwrap(), 1);
+        assert_eq!(store.schema_version().unwrap(), 2);
         assert_eq!(store.workflow_count().unwrap(), 1);
         assert_eq!(
             store.get_workflow("workflow-001").unwrap().unwrap().name,
@@ -449,6 +449,32 @@ fn permissions_are_unique_per_resource_and_capability() {
 }
 
 #[test]
+fn execution_completion_rejects_empty_status_and_timestamp() {
+    let store = Store::in_memory().unwrap();
+    store.create_workflow(&workflow()).unwrap();
+
+    let record = sample_execution_record();
+    store.create_execution_record(&record).unwrap();
+
+    assert!(store
+        .finish_execution("execution-001", "   ", "2026-12-15T10:00:05Z", "{}")
+        .is_err());
+
+    assert!(store
+        .finish_execution("execution-001", "success", "   ", "{}")
+        .is_err());
+
+    let unchanged = store
+        .get_execution_record("execution-001")
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(unchanged.status, "running");
+    assert_eq!(unchanged.finished_at, None);
+    assert_eq!(unchanged.result_json, "{}");
+}
+
+#[test]
 fn execution_records_can_be_created_retrieved_listed_and_finished_once() {
     let store = Store::in_memory().unwrap();
     store.create_workflow(&workflow()).unwrap();
@@ -530,4 +556,85 @@ fn execution_records_reject_unknown_workflow_ids() {
     record.workflow_id = Some("missing-workflow".into());
 
     assert!(store.create_execution_record(&record).is_err());
+}
+
+#[test]
+fn large_execution_results_are_compressed_and_transparently_loaded() {
+    let store = Store::in_memory().unwrap();
+    store.create_workflow(&workflow()).unwrap();
+
+    let expected = sample_execution_record();
+    store.create_execution_record(&expected).unwrap();
+
+    let result = format!(r#"{{"payload":"{}"}}"#, "x".repeat(12_000));
+
+    assert!(store
+        .finish_execution(&expected.id, "success", "2026-12-15T10:00:05Z", &result)
+        .unwrap());
+
+    let loaded = store.get_execution_record(&expected.id).unwrap().unwrap();
+    assert_eq!(loaded.result_json, result);
+
+    let listed = store.list_execution_records(10).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].result_json, result);
+}
+
+#[test]
+fn version_one_database_migrates_without_losing_execution_records() {
+    let path = std::env::temp_dir().join(format!(
+        "poltergeist-v1-migration-{}.sqlite3",
+        std::process::id()
+    ));
+    let artifact_path = path.with_extension("artifacts");
+
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_dir_all(&artifact_path);
+
+    {
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch(
+                "
+                CREATE TABLE execution_history (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    workflow_id TEXT,
+                    status TEXT NOT NULL,
+                    started_at TEXT NOT NULL,
+                    finished_at TEXT,
+                    result_json TEXT NOT NULL DEFAULT '{}'
+                );
+
+                INSERT INTO execution_history
+                    (id, workflow_id, status, started_at, finished_at, result_json)
+                VALUES
+                    ('legacy-execution', NULL, 'success',
+                     '2026-12-14T10:00:00Z',
+                     '2026-12-14T10:00:05Z',
+                     '{\"legacy\":true}');
+
+                PRAGMA user_version = 1;
+                ",
+            )
+            .unwrap();
+    }
+
+    {
+        let store = Store::open(&path).unwrap();
+
+        assert_eq!(store.schema_version().unwrap(), 2);
+
+        let legacy = store
+            .get_execution_record("legacy-execution")
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(legacy.status, "success");
+        assert_eq!(legacy.result_json, r#"{"legacy":true}"#);
+    }
+
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(path.with_extension("sqlite3-wal"));
+    let _ = std::fs::remove_file(path.with_extension("sqlite3-shm"));
+    let _ = std::fs::remove_dir_all(artifact_path);
 }
