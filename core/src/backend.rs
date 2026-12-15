@@ -14,6 +14,42 @@ pub enum Button {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Key {
+    A,
+    B,
+    C,
+    D,
+    E,
+    F,
+    G,
+    H,
+    I,
+    J,
+    K,
+    L,
+    M,
+    N,
+    O,
+    P,
+    Q,
+    R,
+    S,
+    T,
+    U,
+    V,
+    W,
+    X,
+    Y,
+    Z,
+    Digit0,
+    Digit1,
+    Digit2,
+    Digit3,
+    Digit4,
+    Digit5,
+    Digit6,
+    Digit7,
+    Digit8,
+    Digit9,
     Enter,
     Escape,
     Tab,
@@ -50,12 +86,29 @@ pub trait InputBackend {
         ))
     }
 
-    /// Press and release one common key. Implementations must attempt key-up
-    /// even if key-down reports an error.
-    fn tap_key(&mut self, _key: Key) -> Result<()> {
+    /// Press and hold a key. A successful call must be paired with key_up.
+    fn key_down(&mut self, _key: Key) -> Result<()> {
         Err(crate::Error::Backend(
             "keyboard input is not implemented by this input backend".into(),
         ))
+    }
+
+    /// Release a previously pressed key.
+    fn key_up(&mut self, _key: Key) -> Result<()> {
+        Err(crate::Error::Backend(
+            "keyboard input is not implemented by this input backend".into(),
+        ))
+    }
+
+    /// Press and release one key, attempting key-up even if key-down fails.
+    fn tap_key(&mut self, key: Key) -> Result<()> {
+        let down = self.key_down(key);
+        let up = self.key_up(key);
+
+        match (down, up) {
+            (Err(error), _) => Err(error),
+            (Ok(()), result) => result,
+        }
     }
 
     /// Harmless key tap that resets idle timers ignoring the mouse.

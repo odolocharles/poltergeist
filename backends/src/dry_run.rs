@@ -53,6 +53,20 @@ impl InputBackend for DryRunInput {
         Ok(())
     }
 
+    fn key_down(&mut self, key: Key) -> Result<()> {
+        if !self.quiet {
+            println!("[dry-run] key down {key:?}");
+        }
+        Ok(())
+    }
+
+    fn key_up(&mut self, key: Key) -> Result<()> {
+        if !self.quiet {
+            println!("[dry-run] key up {key:?}");
+        }
+        Ok(())
+    }
+
     fn tap_key(&mut self, key: Key) -> Result<()> {
         if !self.quiet {
             println!("[dry-run] tap key {key:?}");

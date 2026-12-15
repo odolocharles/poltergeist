@@ -112,6 +112,42 @@ fn virtual_key(key: Key) -> u16 {
         Key::Shift => 0x10,
         Key::Alt => 0x12,
         Key::Super => 0x5B,
+        Key::A => 0x41,
+        Key::B => 0x42,
+        Key::C => 0x43,
+        Key::D => 0x44,
+        Key::E => 0x45,
+        Key::F => 0x46,
+        Key::G => 0x47,
+        Key::H => 0x48,
+        Key::I => 0x49,
+        Key::J => 0x4A,
+        Key::K => 0x4B,
+        Key::L => 0x4C,
+        Key::M => 0x4D,
+        Key::N => 0x4E,
+        Key::O => 0x4F,
+        Key::P => 0x50,
+        Key::Q => 0x51,
+        Key::R => 0x52,
+        Key::S => 0x53,
+        Key::T => 0x54,
+        Key::U => 0x55,
+        Key::V => 0x56,
+        Key::W => 0x57,
+        Key::X => 0x58,
+        Key::Y => 0x59,
+        Key::Z => 0x5A,
+        Key::Digit0 => 0x30,
+        Key::Digit1 => 0x31,
+        Key::Digit2 => 0x32,
+        Key::Digit3 => 0x33,
+        Key::Digit4 => 0x34,
+        Key::Digit5 => 0x35,
+        Key::Digit6 => 0x36,
+        Key::Digit7 => 0x37,
+        Key::Digit8 => 0x38,
+        Key::Digit9 => 0x39,
     }
 }
 
@@ -207,15 +243,12 @@ impl InputBackend for WindowsInput {
         Ok(())
     }
 
-    fn tap_key(&mut self, key_code: Key) -> Result<()> {
-        let vk = virtual_key(key_code);
-        let down = send(&[key(vk, false)]);
-        let up = send(&[key(vk, true)]);
+    fn key_down(&mut self, key_code: Key) -> Result<()> {
+        send(&[key(virtual_key(key_code), false)])
+    }
 
-        match (down, up) {
-            (Err(error), _) => Err(error),
-            (Ok(()), result) => result,
-        }
+    fn key_up(&mut self, key_code: Key) -> Result<()> {
+        send(&[key(virtual_key(key_code), true)])
     }
 
     fn tap_idle_key(&mut self) -> Result<()> {

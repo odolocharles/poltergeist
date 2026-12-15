@@ -137,6 +137,42 @@ impl MacInput {
             Key::Shift => 0x38,
             Key::Alt => 0x3A,
             Key::Super => 0x37,
+            Key::A => 0x00,
+            Key::B => 0x0B,
+            Key::C => 0x08,
+            Key::D => 0x02,
+            Key::E => 0x0E,
+            Key::F => 0x03,
+            Key::G => 0x05,
+            Key::H => 0x04,
+            Key::I => 0x22,
+            Key::J => 0x26,
+            Key::K => 0x28,
+            Key::L => 0x25,
+            Key::M => 0x2E,
+            Key::N => 0x2D,
+            Key::O => 0x1F,
+            Key::P => 0x23,
+            Key::Q => 0x0C,
+            Key::R => 0x0F,
+            Key::S => 0x01,
+            Key::T => 0x11,
+            Key::U => 0x20,
+            Key::V => 0x09,
+            Key::W => 0x0D,
+            Key::X => 0x07,
+            Key::Y => 0x10,
+            Key::Z => 0x06,
+            Key::Digit0 => 0x1D,
+            Key::Digit1 => 0x12,
+            Key::Digit2 => 0x13,
+            Key::Digit3 => 0x14,
+            Key::Digit4 => 0x15,
+            Key::Digit5 => 0x17,
+            Key::Digit6 => 0x16,
+            Key::Digit7 => 0x1A,
+            Key::Digit8 => 0x1C,
+            Key::Digit9 => 0x19,
         };
 
         // SAFETY: null source is permitted; post checks and releases the event.
@@ -197,14 +233,12 @@ impl InputBackend for MacInput {
         })
     }
 
-    fn tap_key(&mut self, key: Key) -> Result<()> {
-        let down = self.key_event(key, true);
-        let up = self.key_event(key, false);
+    fn key_down(&mut self, key: Key) -> Result<()> {
+        self.key_event(key, true)
+    }
 
-        match (down, up) {
-            (Err(error), _) => Err(error),
-            (Ok(()), result) => result,
-        }
+    fn key_up(&mut self, key: Key) -> Result<()> {
+        self.key_event(key, false)
     }
 
     fn tap_idle_key(&mut self) -> Result<()> {

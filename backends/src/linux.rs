@@ -47,6 +47,42 @@ impl UinputInput {
             Key::KEY_LEFTSHIFT,
             Key::KEY_LEFTALT,
             Key::KEY_LEFTMETA,
+            Key::KEY_A,
+            Key::KEY_B,
+            Key::KEY_C,
+            Key::KEY_D,
+            Key::KEY_E,
+            Key::KEY_F,
+            Key::KEY_G,
+            Key::KEY_H,
+            Key::KEY_I,
+            Key::KEY_J,
+            Key::KEY_K,
+            Key::KEY_L,
+            Key::KEY_M,
+            Key::KEY_N,
+            Key::KEY_O,
+            Key::KEY_P,
+            Key::KEY_Q,
+            Key::KEY_R,
+            Key::KEY_S,
+            Key::KEY_T,
+            Key::KEY_U,
+            Key::KEY_V,
+            Key::KEY_W,
+            Key::KEY_X,
+            Key::KEY_Y,
+            Key::KEY_Z,
+            Key::KEY_0,
+            Key::KEY_1,
+            Key::KEY_2,
+            Key::KEY_3,
+            Key::KEY_4,
+            Key::KEY_5,
+            Key::KEY_6,
+            Key::KEY_7,
+            Key::KEY_8,
+            Key::KEY_9,
         ] {
             keys.insert(key);
         }
@@ -111,6 +147,42 @@ fn evdev_key(key: ActionKey) -> Key {
         ActionKey::Shift => Key::KEY_LEFTSHIFT,
         ActionKey::Alt => Key::KEY_LEFTALT,
         ActionKey::Super => Key::KEY_LEFTMETA,
+        ActionKey::A => Key::KEY_A,
+        ActionKey::B => Key::KEY_B,
+        ActionKey::C => Key::KEY_C,
+        ActionKey::D => Key::KEY_D,
+        ActionKey::E => Key::KEY_E,
+        ActionKey::F => Key::KEY_F,
+        ActionKey::G => Key::KEY_G,
+        ActionKey::H => Key::KEY_H,
+        ActionKey::I => Key::KEY_I,
+        ActionKey::J => Key::KEY_J,
+        ActionKey::K => Key::KEY_K,
+        ActionKey::L => Key::KEY_L,
+        ActionKey::M => Key::KEY_M,
+        ActionKey::N => Key::KEY_N,
+        ActionKey::O => Key::KEY_O,
+        ActionKey::P => Key::KEY_P,
+        ActionKey::Q => Key::KEY_Q,
+        ActionKey::R => Key::KEY_R,
+        ActionKey::S => Key::KEY_S,
+        ActionKey::T => Key::KEY_T,
+        ActionKey::U => Key::KEY_U,
+        ActionKey::V => Key::KEY_V,
+        ActionKey::W => Key::KEY_W,
+        ActionKey::X => Key::KEY_X,
+        ActionKey::Y => Key::KEY_Y,
+        ActionKey::Z => Key::KEY_Z,
+        ActionKey::Digit0 => Key::KEY_0,
+        ActionKey::Digit1 => Key::KEY_1,
+        ActionKey::Digit2 => Key::KEY_2,
+        ActionKey::Digit3 => Key::KEY_3,
+        ActionKey::Digit4 => Key::KEY_4,
+        ActionKey::Digit5 => Key::KEY_5,
+        ActionKey::Digit6 => Key::KEY_6,
+        ActionKey::Digit7 => Key::KEY_7,
+        ActionKey::Digit8 => Key::KEY_8,
+        ActionKey::Digit9 => Key::KEY_9,
     }
 }
 
@@ -168,15 +240,12 @@ impl InputBackend for UinputInput {
         self.dev.emit(&events).map_err(be)
     }
 
-    fn tap_key(&mut self, key: ActionKey) -> Result<()> {
-        let key = evdev_key(key);
-        let down = self.key(key, 1);
-        let up = self.key(key, 0);
+    fn key_down(&mut self, key: ActionKey) -> Result<()> {
+        self.key(evdev_key(key), 1)
+    }
 
-        match (down, up) {
-            (Err(error), _) => Err(error),
-            (Ok(()), result) => result,
-        }
+    fn key_up(&mut self, key: ActionKey) -> Result<()> {
+        self.key(evdev_key(key), 0)
     }
 
     fn tap_idle_key(&mut self) -> Result<()> {
