@@ -338,6 +338,620 @@ impl Store {
             .optional()?)
     }
 
+    /// Return all registered applications, ordered by name and ID.
+    pub fn list_applications(&self) -> Result<Vec<Application>> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        let mut statement = connection.prepare(
+            "SELECT id, name, executable, arguments_json, enabled, created_at
+             FROM applications
+             ORDER BY name COLLATE NOCASE, id",
+        )?;
+
+        let rows = statement.query_map([], |row| {
+            Ok(Application {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                executable: row.get(2)?,
+                arguments_json: row.get(3)?,
+                enabled: row.get(4)?,
+                created_at: row.get(5)?,
+            })
+        })?;
+
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Update mutable application fields. Returns false when the ID is absent.
+    pub fn update_application(&self, app: &Application) -> Result<bool> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        let changed = connection.execute(
+            "UPDATE applications
+             SET name = ?2, executable = ?3, arguments_json = ?4, enabled = ?5
+             WHERE id = ?1",
+            params![
+                app.id,
+                app.name,
+                app.executable,
+                app.arguments_json,
+                app.enabled
+            ],
+        )?;
+
+        Ok(changed > 0)
+    }
+
+    /// Delete an application. Returns false when the ID is absent.
+    pub fn delete_application(&self, id: &str) -> Result<bool> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        Ok(connection.execute("DELETE FROM applications WHERE id = ?1", [id])? > 0)
+    }
+
+    /// Return all workflows, newest first.
+    pub fn list_workflows(&self) -> Result<Vec<Workflow>> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        let mut statement = connection.prepare(
+            "SELECT id, name, description, enabled, created_at, updated_at
+             FROM workflows
+             ORDER BY created_at DESC, id",
+        )?;
+
+        let rows = statement.query_map([], |row| {
+            Ok(Workflow {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                description: row.get(2)?,
+                enabled: row.get(3)?,
+                created_at: row.get(4)?,
+                updated_at: row.get(5)?,
+            })
+        })?;
+
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Update mutable workflow fields. Returns false when the ID is absent.
+    pub fn update_workflow(&self, workflow: &Workflow) -> Result<bool> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        let changed = connection.execute(
+            "UPDATE workflows
+             SET name = ?2, description = ?3, enabled = ?4, updated_at = ?5
+             WHERE id = ?1",
+            params![
+                workflow.id,
+                workflow.name,
+                workflow.description,
+                workflow.enabled,
+                workflow.updated_at
+            ],
+        )?;
+
+        Ok(changed > 0)
+    }
+
+    /// Delete a workflow. Its steps and schedules cascade; execution history
+    /// retains its record with workflow_id set to NULL.
+    pub fn delete_workflow(&self, id: &str) -> Result<bool> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        Ok(connection.execute("DELETE FROM workflows WHERE id = ?1", [id])? > 0)
+    }
+
+    /// Save a step belonging to an existing workflow.
+    pub fn create_workflow_step(&self, step: &WorkflowStep) -> Result<()> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        connection.execute(
+            "INSERT INTO workflow_steps
+             (id, workflow_id, position, action_type, parameters_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                step.id,
+                step.workflow_id,
+                step.position,
+                step.action_type,
+                step.parameters_json,
+                step.created_at
+            ],
+        )?;
+
+        Ok(())
+    }
+
+    /// Return a workflow's steps in execution order.
+    pub fn list_workflow_steps(&self, workflow_id: &str) -> Result<Vec<WorkflowStep>> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        let mut statement = connection.prepare(
+            "SELECT id, workflow_id, position, action_type, parameters_json, created_at
+             FROM workflow_steps
+             WHERE workflow_id = ?1
+             ORDER BY position, id",
+        )?;
+
+        let rows = statement.query_map([workflow_id], |row| {
+            Ok(WorkflowStep {
+                id: row.get(0)?,
+                workflow_id: row.get(1)?,
+                position: row.get(2)?,
+                action_type: row.get(3)?,
+                parameters_json: row.get(4)?,
+                created_at: row.get(5)?,
+            })
+        })?;
+
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Delete a workflow step. Returns false when the ID is absent.
+    pub fn delete_workflow_step(&self, id: &str) -> Result<bool> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        Ok(connection.execute("DELETE FROM workflow_steps WHERE id = ?1", [id])? > 0)
+    }
+
+    /// Save a schedule for an existing workflow.
+    pub fn create_schedule(&self, schedule: &Schedule) -> Result<()> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        connection.execute(
+            "INSERT INTO schedules
+             (id, workflow_id, interval_seconds, enabled, next_run_at, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                schedule.id,
+                schedule.workflow_id,
+                schedule.interval_seconds,
+                schedule.enabled,
+                schedule.next_run_at,
+                schedule.created_at
+            ],
+        )?;
+
+        Ok(())
+    }
+
+    /// Retrieve a schedule by ID.
+    pub fn get_schedule(&self, id: &str) -> Result<Option<Schedule>> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        Ok(connection
+            .query_row(
+                "SELECT id, workflow_id, interval_seconds, enabled, next_run_at, created_at
+                 FROM schedules WHERE id = ?1",
+                [id],
+                |row| {
+                    Ok(Schedule {
+                        id: row.get(0)?,
+                        workflow_id: row.get(1)?,
+                        interval_seconds: row.get(2)?,
+                        enabled: row.get(3)?,
+                        next_run_at: row.get(4)?,
+                        created_at: row.get(5)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// List schedules, optionally including disabled schedules.
+    pub fn list_schedules(&self, enabled_only: bool) -> Result<Vec<Schedule>> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        let mut statement = connection.prepare(
+            "SELECT id, workflow_id, interval_seconds, enabled, next_run_at, created_at
+             FROM schedules
+             WHERE (?1 = 0 OR enabled = 1)
+             ORDER BY created_at, id",
+        )?;
+
+        let rows = statement.query_map([enabled_only], |row| {
+            Ok(Schedule {
+                id: row.get(0)?,
+                workflow_id: row.get(1)?,
+                interval_seconds: row.get(2)?,
+                enabled: row.get(3)?,
+                next_run_at: row.get(4)?,
+                created_at: row.get(5)?,
+            })
+        })?;
+
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Update mutable schedule fields. Returns false when the ID is absent.
+    pub fn update_schedule(&self, schedule: &Schedule) -> Result<bool> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        let changed = connection.execute(
+            "UPDATE schedules
+             SET workflow_id = ?2, interval_seconds = ?3, enabled = ?4, next_run_at = ?5
+             WHERE id = ?1",
+            params![
+                schedule.id,
+                schedule.workflow_id,
+                schedule.interval_seconds,
+                schedule.enabled,
+                schedule.next_run_at
+            ],
+        )?;
+
+        Ok(changed > 0)
+    }
+
+    /// Delete a schedule. Returns false when the ID is absent.
+    pub fn delete_schedule(&self, id: &str) -> Result<bool> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        Ok(connection.execute("DELETE FROM schedules WHERE id = ?1", [id])? > 0)
+    }
+
+    /// Save a website or service monitoring target.
+    pub fn create_monitoring_target(&self, target: &MonitoringTarget) -> Result<()> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        connection.execute(
+            "INSERT INTO monitoring_targets
+             (id, name, url, check_interval_seconds, enabled, expected_state_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                target.id,
+                target.name,
+                target.url,
+                target.check_interval_seconds,
+                target.enabled,
+                target.expected_state_json,
+                target.created_at
+            ],
+        )?;
+
+        Ok(())
+    }
+
+    /// Retrieve a monitoring target by ID.
+    pub fn get_monitoring_target(&self, id: &str) -> Result<Option<MonitoringTarget>> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        Ok(connection
+            .query_row(
+                "SELECT id, name, url, check_interval_seconds, enabled,
+                        expected_state_json, created_at
+                 FROM monitoring_targets WHERE id = ?1",
+                [id],
+                |row| {
+                    Ok(MonitoringTarget {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        url: row.get(2)?,
+                        check_interval_seconds: row.get(3)?,
+                        enabled: row.get(4)?,
+                        expected_state_json: row.get(5)?,
+                        created_at: row.get(6)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// List monitoring targets, optionally including disabled targets.
+    pub fn list_monitoring_targets(&self, enabled_only: bool) -> Result<Vec<MonitoringTarget>> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        let mut statement = connection.prepare(
+            "SELECT id, name, url, check_interval_seconds, enabled,
+                    expected_state_json, created_at
+             FROM monitoring_targets
+             WHERE (?1 = 0 OR enabled = 1)
+             ORDER BY name COLLATE NOCASE, id",
+        )?;
+
+        let rows = statement.query_map([enabled_only], |row| {
+            Ok(MonitoringTarget {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                url: row.get(2)?,
+                check_interval_seconds: row.get(3)?,
+                enabled: row.get(4)?,
+                expected_state_json: row.get(5)?,
+                created_at: row.get(6)?,
+            })
+        })?;
+
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Update mutable monitoring target fields. Returns false when absent.
+    pub fn update_monitoring_target(&self, target: &MonitoringTarget) -> Result<bool> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        let changed = connection.execute(
+            "UPDATE monitoring_targets
+             SET name = ?2, url = ?3, check_interval_seconds = ?4,
+                 enabled = ?5, expected_state_json = ?6
+             WHERE id = ?1",
+            params![
+                target.id,
+                target.name,
+                target.url,
+                target.check_interval_seconds,
+                target.enabled,
+                target.expected_state_json
+            ],
+        )?;
+
+        Ok(changed > 0)
+    }
+
+    /// Delete a monitoring target. Returns false when absent.
+    pub fn delete_monitoring_target(&self, id: &str) -> Result<bool> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        Ok(connection.execute("DELETE FROM monitoring_targets WHERE id = ?1", [id])? > 0)
+    }
+
+    /// Insert a permission or update the existing resource/capability grant.
+    ///
+    /// The unique resource_type/resource_id/capability key prevents duplicate
+    /// permission entries. When that key already exists, its ID is preserved.
+    pub fn set_permission(&self, permission: &Permission) -> Result<()> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        connection.execute(
+            "INSERT INTO permissions
+             (id, resource_type, resource_id, capability, granted, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(resource_type, resource_id, capability)
+             DO UPDATE SET granted = excluded.granted,
+                           updated_at = excluded.updated_at",
+            params![
+                permission.id,
+                permission.resource_type,
+                permission.resource_id,
+                permission.capability,
+                permission.granted,
+                permission.updated_at
+            ],
+        )?;
+
+        Ok(())
+    }
+
+    /// Retrieve a permission by its resource and capability key.
+    pub fn get_permission(
+        &self,
+        resource_type: &str,
+        resource_id: &str,
+        capability: &str,
+    ) -> Result<Option<Permission>> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        Ok(connection
+            .query_row(
+                "SELECT id, resource_type, resource_id, capability, granted, updated_at
+                 FROM permissions
+                 WHERE resource_type = ?1 AND resource_id = ?2 AND capability = ?3",
+                params![resource_type, resource_id, capability],
+                |row| {
+                    Ok(Permission {
+                        id: row.get(0)?,
+                        resource_type: row.get(1)?,
+                        resource_id: row.get(2)?,
+                        capability: row.get(3)?,
+                        granted: row.get(4)?,
+                        updated_at: row.get(5)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// List all stored permissions in a stable order.
+    pub fn list_permissions(&self) -> Result<Vec<Permission>> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        let mut statement = connection.prepare(
+            "SELECT id, resource_type, resource_id, capability, granted, updated_at
+             FROM permissions
+             ORDER BY resource_type, resource_id, capability",
+        )?;
+
+        let rows = statement.query_map([], |row| {
+            Ok(Permission {
+                id: row.get(0)?,
+                resource_type: row.get(1)?,
+                resource_id: row.get(2)?,
+                capability: row.get(3)?,
+                granted: row.get(4)?,
+                updated_at: row.get(5)?,
+            })
+        })?;
+
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Delete a permission by ID. Returns false when it does not exist.
+    pub fn delete_permission(&self, id: &str) -> Result<bool> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        Ok(connection.execute("DELETE FROM permissions WHERE id = ?1", [id])? > 0)
+    }
+
+    /// Record the beginning of a workflow execution.
+    pub fn create_execution_record(&self, record: &ExecutionRecord) -> Result<()> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        connection.execute(
+            "INSERT INTO execution_history
+             (id, workflow_id, status, started_at, finished_at, result_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                record.id,
+                record.workflow_id,
+                record.status,
+                record.started_at,
+                record.finished_at,
+                record.result_json
+            ],
+        )?;
+
+        Ok(())
+    }
+
+    /// Retrieve an execution record by ID.
+    pub fn get_execution_record(&self, id: &str) -> Result<Option<ExecutionRecord>> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        Ok(connection
+            .query_row(
+                "SELECT id, workflow_id, status, started_at, finished_at, result_json
+                 FROM execution_history WHERE id = ?1",
+                [id],
+                |row| {
+                    Ok(ExecutionRecord {
+                        id: row.get(0)?,
+                        workflow_id: row.get(1)?,
+                        status: row.get(2)?,
+                        started_at: row.get(3)?,
+                        finished_at: row.get(4)?,
+                        result_json: row.get(5)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// List recent execution records, newest first, up to the supplied limit.
+    pub fn list_execution_records(&self, limit: u32) -> Result<Vec<ExecutionRecord>> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        let mut statement = connection.prepare(
+            "SELECT id, workflow_id, status, started_at, finished_at, result_json
+             FROM execution_history
+             ORDER BY started_at DESC, id
+             LIMIT ?1",
+        )?;
+
+        let rows = statement.query_map([i64::from(limit)], |row| {
+            Ok(ExecutionRecord {
+                id: row.get(0)?,
+                workflow_id: row.get(1)?,
+                status: row.get(2)?,
+                started_at: row.get(3)?,
+                finished_at: row.get(4)?,
+                result_json: row.get(5)?,
+            })
+        })?;
+
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Finish an execution that has not already been completed.
+    ///
+    /// Returns false if the execution does not exist or is already finished.
+    pub fn finish_execution(
+        &self,
+        id: &str,
+        status: &str,
+        finished_at: &str,
+        result_json: &str,
+    ) -> Result<bool> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        let changed = connection.execute(
+            "UPDATE execution_history
+             SET status = ?2, finished_at = ?3, result_json = ?4
+             WHERE id = ?1 AND finished_at IS NULL",
+            params![id, status, finished_at, result_json],
+        )?;
+
+        Ok(changed > 0)
+    }
+
     pub fn workflow_count(&self) -> Result<u64> {
         let connection = self
             .connection
