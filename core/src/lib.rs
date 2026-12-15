@@ -16,8 +16,8 @@ pub use engine::Engine;
 pub use paths::Paths;
 pub use state::{ClickEvent, Shared, SharedState};
 pub use storage::{
-    Application, ExecutionRecord, MonitoringTarget, Permission, Schedule, StorageCleanupReport,
-    Store, Workflow, WorkflowStep,
+    Application, ExecutionRecord, MonitoringTarget, Permission, Schedule, StorageBudgetStatus,
+    StorageCleanupReport, StorageSettings, Store, Workflow, WorkflowStep,
 };
 
 #[derive(Debug, thiserror::Error)]

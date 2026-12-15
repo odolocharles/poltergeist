@@ -14,7 +14,7 @@ use crate::artifacts::ArtifactStore;
 
 use crate::{Error, Result};
 
-const SCHEMA_VERSION: i32 = 2;
+const SCHEMA_VERSION: i32 = 3;
 const COMPRESSED_RESULT_THRESHOLD: usize = 4 * 1024;
 static MEMORY_STORE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -94,6 +94,34 @@ pub struct ExecutionRecord {
     pub started_at: String,
     pub finished_at: Option<String>,
     pub result_json: String,
+}
+
+/// Persistent artifact-retention and storage-budget preferences.
+///
+/// A retention period of zero disables age-based cleanup.
+/// A maximum size of zero means unlimited storage.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StorageSettings {
+    pub retention_days: u32,
+    pub max_storage_bytes: u64,
+}
+
+impl Default for StorageSettings {
+    fn default() -> Self {
+        Self {
+            retention_days: 30,
+            max_storage_bytes: 1024 * 1024 * 1024,
+        }
+    }
+}
+
+/// Current artifact usage compared with the configured storage budget.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StorageBudgetStatus {
+    pub used_bytes: u64,
+    /// Zero means unlimited.
+    pub max_storage_bytes: u64,
+    pub over_budget_bytes: u64,
 }
 
 /// Results from a storage cleanup preview or execution.
@@ -283,6 +311,30 @@ impl Store {
                 );
 
                 PRAGMA user_version = 2;
+                ",
+            )?;
+
+            tx.commit()?;
+        }
+
+        if current < 3 {
+            let tx = connection.transaction()?;
+
+            tx.execute_batch(
+                "
+                CREATE TABLE storage_settings (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    retention_days INTEGER NOT NULL DEFAULT 30
+                        CHECK (retention_days >= 0),
+                    max_storage_bytes INTEGER NOT NULL DEFAULT 1073741824
+                        CHECK (max_storage_bytes >= 0)
+                );
+
+                INSERT INTO storage_settings
+                    (id, retention_days, max_storage_bytes)
+                VALUES (1, 30, 1073741824);
+
+                PRAGMA user_version = 3;
                 ",
             )?;
 
@@ -1124,12 +1176,76 @@ impl Store {
         outcome
     }
 
+    /// Read the persistent artifact-retention and storage-budget settings.
+    pub fn get_storage_settings(&self) -> Result<StorageSettings> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        connection
+            .query_row(
+                "SELECT retention_days, max_storage_bytes
+             FROM storage_settings WHERE id = 1",
+                [],
+                |row| {
+                    Ok(StorageSettings {
+                        retention_days: row.get::<_, u32>(0)?,
+                        max_storage_bytes: row.get::<_, u64>(1)?,
+                    })
+                },
+            )
+            .map_err(Error::from)
+    }
+
+    /// Persist storage settings. Zero retention disables age-based cleanup;
+    /// a zero storage budget means unlimited storage.
+    pub fn update_storage_settings(&self, settings: &StorageSettings) -> Result<()> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        connection.execute(
+            "UPDATE storage_settings
+             SET retention_days = ?1, max_storage_bytes = ?2
+             WHERE id = 1",
+            params![
+                i64::from(settings.retention_days),
+                i64::try_from(settings.max_storage_bytes).map_err(|_| Error::Storage(
+                    "storage budget exceeds SQLite integer range".into()
+                ))?
+            ],
+        )?;
+
+        Ok(())
+    }
+
     /// Return compressed artifact storage usage.
     ///
     /// This includes all .pga files in the artifact directory, including
     /// orphaned files that can be discovered by cleanup.
     pub fn storage_usage(&self) -> Result<crate::StorageUsage> {
         self.artifacts.usage()
+    }
+
+    /// Compare current compressed artifact usage with the configured budget.
+    pub fn storage_budget_status(&self) -> Result<StorageBudgetStatus> {
+        let settings = self.get_storage_settings()?;
+        let usage = self.storage_usage()?;
+        let used_bytes = usage.total_compressed_bytes;
+
+        let over_budget_bytes = if settings.max_storage_bytes == 0 {
+            0
+        } else {
+            used_bytes.saturating_sub(settings.max_storage_bytes)
+        };
+
+        Ok(StorageBudgetStatus {
+            used_bytes,
+            max_storage_bytes: settings.max_storage_bytes,
+            over_budget_bytes,
+        })
     }
 
     /// Preview or perform explicit artifact cleanup.

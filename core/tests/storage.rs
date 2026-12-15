@@ -15,7 +15,7 @@ fn workflow() -> Workflow {
 fn database_initializes_expected_schema() {
     let store = Store::in_memory().unwrap();
 
-    assert_eq!(store.schema_version().unwrap(), 2);
+    assert_eq!(store.schema_version().unwrap(), 3);
     assert_eq!(store.workflow_count().unwrap(), 0);
 }
 
@@ -68,7 +68,7 @@ fn database_persists_records_after_reopening() {
     {
         let store = Store::open(&path).unwrap();
 
-        assert_eq!(store.schema_version().unwrap(), 2);
+        assert_eq!(store.schema_version().unwrap(), 3);
         assert_eq!(store.workflow_count().unwrap(), 1);
         assert_eq!(
             store.get_workflow("workflow-001").unwrap().unwrap().name,
@@ -622,7 +622,7 @@ fn version_one_database_migrates_without_losing_execution_records() {
     {
         let store = Store::open(&path).unwrap();
 
-        assert_eq!(store.schema_version().unwrap(), 2);
+        assert_eq!(store.schema_version().unwrap(), 3);
 
         let legacy = store
             .get_execution_record("legacy-execution")
@@ -740,4 +740,104 @@ fn storage_cleanup_removes_orphaned_artifact_files() {
     let _ = std::fs::remove_file(db_path.with_extension("sqlite3-shm"));
     let _ = std::fs::remove_dir_all(artifact_root);
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn storage_settings_default_to_safe_values() {
+    let store = Store::in_memory().unwrap();
+
+    assert_eq!(
+        store.get_storage_settings().unwrap(),
+        poltergeist_core::StorageSettings::default()
+    );
+}
+
+#[test]
+fn storage_settings_can_be_updated_and_persisted() {
+    let path = std::env::temp_dir().join(format!(
+        "poltergeist-settings-persistence-{}.sqlite3",
+        std::process::id()
+    ));
+    let artifact_path = path.with_extension("artifacts");
+
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_dir_all(&artifact_path);
+
+    let expected = poltergeist_core::StorageSettings {
+        retention_days: 14,
+        max_storage_bytes: 512 * 1024 * 1024,
+    };
+
+    {
+        let store = Store::open(&path).unwrap();
+        store.update_storage_settings(&expected).unwrap();
+        assert_eq!(store.get_storage_settings().unwrap(), expected);
+    }
+
+    {
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.get_storage_settings().unwrap(), expected);
+        assert_eq!(store.schema_version().unwrap(), 3);
+    }
+
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(path.with_extension("sqlite3-wal"));
+    let _ = std::fs::remove_file(path.with_extension("sqlite3-shm"));
+    let _ = std::fs::remove_dir_all(artifact_path);
+}
+
+#[test]
+fn zero_storage_budget_means_unlimited() {
+    let store = Store::in_memory().unwrap();
+
+    store
+        .update_storage_settings(&poltergeist_core::StorageSettings {
+            retention_days: 0,
+            max_storage_bytes: 0,
+        })
+        .unwrap();
+
+    let status = store.storage_budget_status().unwrap();
+    assert_eq!(status.max_storage_bytes, 0);
+    assert_eq!(status.over_budget_bytes, 0);
+}
+
+#[test]
+fn storage_budget_status_reports_over_budget_bytes() {
+    let path = std::env::temp_dir().join(format!(
+        "poltergeist-budget-test-{}.sqlite3",
+        std::process::id()
+    ));
+    let artifact_path = path.with_extension("artifacts");
+
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_dir_all(&artifact_path);
+
+    {
+        let store = Store::open(&path).unwrap();
+        let artifacts = poltergeist_core::ArtifactStore::new(&artifact_path).unwrap();
+
+        artifacts
+            .write("budget-test-artifact", b"some artifact data")
+            .unwrap();
+
+        store
+            .update_storage_settings(&poltergeist_core::StorageSettings {
+                retention_days: 30,
+                max_storage_bytes: 1,
+            })
+            .unwrap();
+
+        let status = store.storage_budget_status().unwrap();
+        assert!(status.used_bytes > 0);
+        assert_eq!(status.max_storage_bytes, 1);
+        assert_eq!(status.over_budget_bytes, status.used_bytes - 1);
+
+        artifacts.delete("budget-test-artifact").unwrap();
+    }
+
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(path.with_extension("sqlite3-wal"));
+    let _ = std::fs::remove_file(path.with_extension("sqlite3-shm"));
+    let _ = std::fs::remove_dir_all(artifact_path);
 }
