@@ -1,5 +1,6 @@
 use poltergeist_core::{
-    state::new_state, Button, Config, Engine, Error, InputBackend, Mode, PowerBackend, Result,
+    state::new_state, Button, Config, Engine, Error, InputBackend, Key, Mode, PowerBackend,
+    Result,
 };
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -26,6 +27,12 @@ impl InputBackend for Rec {
     }
     fn release(&mut self, _: Button) -> Result<()> {
         self.0.lock().unwrap().push(Ev::Release);
+        Ok(())
+    }
+    fn key_down(&mut self, _: Key) -> Result<()> {
+        Ok(())
+    }
+    fn key_up(&mut self, _: Key) -> Result<()> {
         Ok(())
     }
     fn tap_idle_key(&mut self) -> Result<()> {

@@ -1,6 +1,6 @@
 use evdev::{
     uinput::{VirtualDevice, VirtualDeviceBuilder},
-    AbsInfo, AbsoluteAxisType, AttributeSet, EventType, InputEvent, Key, RelativeAxisType,
+    AbsInfo, AbsoluteAxisType, AttributeSet, EventType, InputEvent, Key, PropType, RelativeAxisType,
     UinputAbsSetup,
 };
 use poltergeist_core::{Button, Error, InputBackend, Key as ActionKey, PowerBackend, Result};
@@ -87,6 +87,9 @@ impl UinputInput {
             keys.insert(key);
         }
 
+        let mut properties = AttributeSet::<PropType>::new();
+        properties.insert(PropType::POINTER);
+
         let mut rel = AttributeSet::<RelativeAxisType>::new();
         rel.insert(RelativeAxisType::REL_WHEEL);
         rel.insert(RelativeAxisType::REL_HWHEEL);
@@ -106,6 +109,8 @@ impl UinputInput {
                 ))
             })?
             .name("Poltergeist Virtual Pointer")
+            .with_properties(&properties)
+            .map_err(be)?
             .with_keys(&keys)
             .map_err(be)?
             .with_relative_axes(&rel)
