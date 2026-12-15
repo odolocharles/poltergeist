@@ -5,7 +5,7 @@
 //! macOS only delivers synthetic events to apps that have the Accessibility
 //! permission (System Settings, Privacy & Security, Accessibility).
 
-use poltergeist_core::{Button, Error, InputBackend, PowerBackend, Result};
+use poltergeist_core::{Button, Error, InputBackend, Key, PowerBackend, Result};
 use std::{
     ffi::c_void,
     process::{Child, Command, Stdio},
@@ -41,6 +41,14 @@ extern "C" {
         button: u32,
     ) -> CGEventRef;
     fn CGEventCreateKeyboardEvent(source: *const c_void, key: u16, down: bool) -> CGEventRef;
+    fn CGEventCreateScrollWheelEvent(
+        source: *const c_void,
+        units: u32,
+        wheel_count: u32,
+        wheel1: i32,
+        wheel2: i32,
+        wheel3: i32,
+    ) -> CGEventRef;
     fn CGEventSetIntegerValueField(event: CGEventRef, field: u32, value: i64);
     fn CGEventPost(tap: u32, event: CGEventRef);
     fn CGMainDisplayID() -> u32;
@@ -61,7 +69,7 @@ extern "C" {
 const HID_TAP: u32 = 0; // kCGHIDEventTap: events enter at the hardware level
 const MOUSE_MOVED: u32 = 5;
 const CLICK_STATE_FIELD: u32 = 1; // kCGMouseEventClickState
-const KEY_SHIFT: u16 = 0x38;
+const SCROLL_UNIT_LINE: u32 = 1;
 
 fn post(event: CGEventRef) -> Result<()> {
     if event.is_null() {
@@ -109,6 +117,32 @@ impl MacInput {
         }
     }
 
+    fn key_event(&self, key: Key, down: bool) -> Result<()> {
+        let code = match key {
+            Key::Enter => 0x24,
+            Key::Escape => 0x35,
+            Key::Tab => 0x30,
+            Key::Space => 0x31,
+            Key::Backspace => 0x33,
+            Key::Delete => 0x75,
+            Key::ArrowUp => 0x7E,
+            Key::ArrowDown => 0x7D,
+            Key::ArrowLeft => 0x7B,
+            Key::ArrowRight => 0x7C,
+            Key::Home => 0x73,
+            Key::End => 0x77,
+            Key::PageUp => 0x74,
+            Key::PageDown => 0x79,
+            Key::Control => 0x3B,
+            Key::Shift => 0x38,
+            Key::Alt => 0x3A,
+            Key::Super => 0x37,
+        };
+
+        // SAFETY: null source is permitted; post checks and releases the event.
+        post(unsafe { CGEventCreateKeyboardEvent(std::ptr::null(), code, down) })
+    }
+
     fn button_event(&self, button: Button, down: bool) -> Result<()> {
         let (kind, idx) = match (button, down) {
             (Button::Left, true) => (1, 0),
@@ -143,12 +177,38 @@ impl InputBackend for MacInput {
         self.button_event(button, false)
     }
 
-    fn tap_idle_key(&mut self) -> Result<()> {
-        for down in [true, false] {
-            // SAFETY: as above.
-            post(unsafe { CGEventCreateKeyboardEvent(std::ptr::null(), KEY_SHIFT, down) })?;
+    fn scroll(&mut self, horizontal: i32, vertical: i32) -> Result<()> {
+        if horizontal == 0 && vertical == 0 {
+            return Ok(());
         }
-        Ok(())
+
+        // CoreGraphics uses wheel1 for vertical and wheel2 for horizontal.
+        // Positive values follow the shared contract: up and right.
+        // SAFETY: null source is permitted; post checks and releases the event.
+        post(unsafe {
+            CGEventCreateScrollWheelEvent(
+                std::ptr::null(),
+                SCROLL_UNIT_LINE,
+                2,
+                vertical,
+                horizontal,
+                0,
+            )
+        })
+    }
+
+    fn tap_key(&mut self, key: Key) -> Result<()> {
+        let down = self.key_event(key, true);
+        let up = self.key_event(key, false);
+
+        match (down, up) {
+            (Err(error), _) => Err(error),
+            (Ok(()), result) => result,
+        }
+    }
+
+    fn tap_idle_key(&mut self) -> Result<()> {
+        self.tap_key(Key::Shift)
     }
 }
 

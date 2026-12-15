@@ -3,7 +3,7 @@ use evdev::{
     AbsInfo, AbsoluteAxisType, AttributeSet, EventType, InputEvent, Key, RelativeAxisType,
     UinputAbsSetup,
 };
-use poltergeist_core::{Button, Error, InputBackend, PowerBackend, Result};
+use poltergeist_core::{Button, Error, InputBackend, Key as ActionKey, PowerBackend, Result};
 use std::process::{Child, Command, Stdio};
 
 const ABS_MAX: i32 = 32767;
@@ -27,9 +27,33 @@ impl UinputInput {
         keys.insert(Key::BTN_LEFT);
         keys.insert(Key::BTN_RIGHT);
         keys.insert(Key::BTN_MIDDLE);
-        keys.insert(Key::KEY_LEFTSHIFT);
+
+        for key in [
+            Key::KEY_ENTER,
+            Key::KEY_ESC,
+            Key::KEY_TAB,
+            Key::KEY_SPACE,
+            Key::KEY_BACKSPACE,
+            Key::KEY_DELETE,
+            Key::KEY_UP,
+            Key::KEY_DOWN,
+            Key::KEY_LEFT,
+            Key::KEY_RIGHT,
+            Key::KEY_HOME,
+            Key::KEY_END,
+            Key::KEY_PAGEUP,
+            Key::KEY_PAGEDOWN,
+            Key::KEY_LEFTCTRL,
+            Key::KEY_LEFTSHIFT,
+            Key::KEY_LEFTALT,
+            Key::KEY_LEFTMETA,
+        ] {
+            keys.insert(key);
+        }
+
         let mut rel = AttributeSet::<RelativeAxisType>::new();
-        rel.insert(RelativeAxisType::REL_WHEEL); // helps some stacks classify it as a mouse-like device
+        rel.insert(RelativeAxisType::REL_WHEEL);
+        rel.insert(RelativeAxisType::REL_HWHEEL);
         let x = UinputAbsSetup::new(
             AbsoluteAxisType::ABS_X,
             AbsInfo::new(0, 0, ABS_MAX, 0, 0, 0),
@@ -67,6 +91,29 @@ impl UinputInput {
     }
 }
 
+fn evdev_key(key: ActionKey) -> Key {
+    match key {
+        ActionKey::Enter => Key::KEY_ENTER,
+        ActionKey::Escape => Key::KEY_ESC,
+        ActionKey::Tab => Key::KEY_TAB,
+        ActionKey::Space => Key::KEY_SPACE,
+        ActionKey::Backspace => Key::KEY_BACKSPACE,
+        ActionKey::Delete => Key::KEY_DELETE,
+        ActionKey::ArrowUp => Key::KEY_UP,
+        ActionKey::ArrowDown => Key::KEY_DOWN,
+        ActionKey::ArrowLeft => Key::KEY_LEFT,
+        ActionKey::ArrowRight => Key::KEY_RIGHT,
+        ActionKey::Home => Key::KEY_HOME,
+        ActionKey::End => Key::KEY_END,
+        ActionKey::PageUp => Key::KEY_PAGEUP,
+        ActionKey::PageDown => Key::KEY_PAGEDOWN,
+        ActionKey::Control => Key::KEY_LEFTCTRL,
+        ActionKey::Shift => Key::KEY_LEFTSHIFT,
+        ActionKey::Alt => Key::KEY_LEFTALT,
+        ActionKey::Super => Key::KEY_LEFTMETA,
+    }
+}
+
 fn btn(b: Button) -> Key {
     match b {
         Button::Left => Key::BTN_LEFT,
@@ -95,9 +142,45 @@ impl InputBackend for UinputInput {
         self.key(btn(button), 0)
     }
 
+    fn scroll(&mut self, horizontal: i32, vertical: i32) -> Result<()> {
+        let mut events = Vec::with_capacity(2);
+
+        if vertical != 0 {
+            events.push(InputEvent::new(
+                EventType::RELATIVE,
+                RelativeAxisType::REL_WHEEL.0,
+                vertical,
+            ));
+        }
+
+        if horizontal != 0 {
+            events.push(InputEvent::new(
+                EventType::RELATIVE,
+                RelativeAxisType::REL_HWHEEL.0,
+                horizontal,
+            ));
+        }
+
+        if events.is_empty() {
+            return Ok(());
+        }
+
+        self.dev.emit(&events).map_err(be)
+    }
+
+    fn tap_key(&mut self, key: ActionKey) -> Result<()> {
+        let key = evdev_key(key);
+        let down = self.key(key, 1);
+        let up = self.key(key, 0);
+
+        match (down, up) {
+            (Err(error), _) => Err(error),
+            (Ok(()), result) => result,
+        }
+    }
+
     fn tap_idle_key(&mut self) -> Result<()> {
-        self.key(Key::KEY_LEFTSHIFT, 1)?;
-        self.key(Key::KEY_LEFTSHIFT, 0)
+        self.tap_key(ActionKey::Shift)
     }
 }
 

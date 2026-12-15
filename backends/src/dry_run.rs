@@ -1,4 +1,4 @@
-use poltergeist_core::{Button, InputBackend, PowerBackend, Result};
+use poltergeist_core::{Button, InputBackend, Key, PowerBackend, Result};
 
 /// Simulation backend: performs nothing, optionally prints. Needs no permissions
 /// and works on every OS, so the UI and CLI can always be tried safely.
@@ -46,6 +46,20 @@ impl InputBackend for DryRunInput {
         }
         Ok(())
     }
+    fn scroll(&mut self, horizontal: i32, vertical: i32) -> Result<()> {
+        if !self.quiet {
+            println!("[dry-run] scroll horizontal={horizontal}, vertical={vertical}");
+        }
+        Ok(())
+    }
+
+    fn tap_key(&mut self, key: Key) -> Result<()> {
+        if !self.quiet {
+            println!("[dry-run] tap key {key:?}");
+        }
+        Ok(())
+    }
+
     fn tap_idle_key(&mut self) -> Result<()> {
         if !self.quiet {
             println!("[dry-run] idle key tap");

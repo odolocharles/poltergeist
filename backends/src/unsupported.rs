@@ -1,4 +1,4 @@
-use poltergeist_core::{Button, Error, InputBackend, PowerBackend, Result};
+use poltergeist_core::{Button, Error, InputBackend, Key, PowerBackend, Result};
 
 fn nope<T>() -> Result<T> {
     Err(Error::Backend(
@@ -24,6 +24,12 @@ impl InputBackend for UnsupportedInput {
         nope()
     }
     fn release(&mut self, _: Button) -> Result<()> {
+        nope()
+    }
+    fn scroll(&mut self, _: i32, _: i32) -> Result<()> {
+        nope()
+    }
+    fn tap_key(&mut self, _: Key) -> Result<()> {
         nope()
     }
     fn tap_idle_key(&mut self) -> Result<()> {

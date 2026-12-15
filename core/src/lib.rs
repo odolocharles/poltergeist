@@ -10,7 +10,7 @@ pub mod state;
 pub mod storage;
 
 pub use artifacts::{ArtifactInfo, ArtifactStore, StorageUsage};
-pub use backend::{Button, InputBackend, PowerBackend};
+pub use backend::{Button, InputBackend, Key, PowerBackend};
 pub use config::{ClickConfig, Config, Mode, MovementStyle, SharedConfig};
 pub use engine::Engine;
 pub use paths::Paths;

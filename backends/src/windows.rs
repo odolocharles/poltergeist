@@ -6,7 +6,7 @@
 //! security software can see, and a non-elevated process cannot send input to an
 //! elevated (administrator) window.
 
-use poltergeist_core::{Button, Error, InputBackend, PowerBackend, Result};
+use poltergeist_core::{Button, Error, InputBackend, Key, PowerBackend, Result};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -61,27 +61,71 @@ const MOUSEEVENTF_RIGHTDOWN: u32 = 0x0008;
 const MOUSEEVENTF_RIGHTUP: u32 = 0x0010;
 const MOUSEEVENTF_MIDDLEDOWN: u32 = 0x0020;
 const MOUSEEVENTF_MIDDLEUP: u32 = 0x0040;
+const MOUSEEVENTF_WHEEL: u32 = 0x0800;
+const MOUSEEVENTF_HWHEEL: u32 = 0x1000;
 const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
 const KEYEVENTF_KEYUP: u32 = 0x0002;
 const VK_SHIFT: u16 = 0x10;
+const WHEEL_DELTA: i32 = 120;
+const MAX_WHEEL_STEPS_PER_EVENT: i32 = 273;
 const ES_CONTINUOUS: u32 = 0x8000_0000;
 const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
 const ES_DISPLAY_REQUIRED: u32 = 0x0000_0002;
 
-fn mouse(flags: u32, dx: i32, dy: i32) -> Input {
+fn mouse_data(flags: u32, dx: i32, dy: i32, data: u32) -> Input {
     Input {
         kind: INPUT_MOUSE,
         u: InputUnion {
             mi: MouseInput {
                 dx,
                 dy,
-                mouse_data: 0,
+                mouse_data: data,
                 flags,
                 time: 0,
                 extra: 0,
             },
         },
     }
+}
+
+fn mouse(flags: u32, dx: i32, dy: i32) -> Input {
+    mouse_data(flags, dx, dy, 0)
+}
+
+fn virtual_key(key: Key) -> u16 {
+    match key {
+        Key::Enter => 0x0D,
+        Key::Escape => 0x1B,
+        Key::Tab => 0x09,
+        Key::Space => 0x20,
+        Key::Backspace => 0x08,
+        Key::Delete => 0x2E,
+        Key::ArrowUp => 0x26,
+        Key::ArrowDown => 0x28,
+        Key::ArrowLeft => 0x25,
+        Key::ArrowRight => 0x27,
+        Key::Home => 0x24,
+        Key::End => 0x23,
+        Key::PageUp => 0x21,
+        Key::PageDown => 0x22,
+        Key::Control => 0x11,
+        Key::Shift => 0x10,
+        Key::Alt => 0x12,
+        Key::Super => 0x5B,
+    }
+}
+
+fn send_wheel(flags: u32, steps: i32) -> Result<()> {
+    let mut remaining = steps;
+
+    while remaining != 0 {
+        let chunk = remaining.clamp(-MAX_WHEEL_STEPS_PER_EVENT, MAX_WHEEL_STEPS_PER_EVENT);
+        let delta = chunk * WHEEL_DELTA;
+        send(&[mouse_data(flags, 0, 0, delta as u32)])?;
+        remaining -= chunk;
+    }
+
+    Ok(())
 }
 
 fn key(vk: u16, up: bool) -> Input {
@@ -153,8 +197,29 @@ impl InputBackend for WindowsInput {
         send(&[mouse(f, 0, 0)])
     }
 
+    fn scroll(&mut self, horizontal: i32, vertical: i32) -> Result<()> {
+        if vertical != 0 {
+            send_wheel(MOUSEEVENTF_WHEEL, vertical)?;
+        }
+        if horizontal != 0 {
+            send_wheel(MOUSEEVENTF_HWHEEL, horizontal)?;
+        }
+        Ok(())
+    }
+
+    fn tap_key(&mut self, key_code: Key) -> Result<()> {
+        let vk = virtual_key(key_code);
+        let down = send(&[key(vk, false)]);
+        let up = send(&[key(vk, true)]);
+
+        match (down, up) {
+            (Err(error), _) => Err(error),
+            (Ok(()), result) => result,
+        }
+    }
+
     fn tap_idle_key(&mut self) -> Result<()> {
-        send(&[key(VK_SHIFT, false), key(VK_SHIFT, true)])
+        self.tap_key(Key::Shift)
     }
 }
 
