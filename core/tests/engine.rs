@@ -1,8 +1,8 @@
 use poltergeist_core::{
-    state::new_state, Button, Config, Engine, InputBackend, Mode, PowerBackend, Result,
+    state::new_state, Button, Config, Engine, Error, InputBackend, Mode, PowerBackend, Result,
 };
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc, Mutex,
 };
 use std::{thread, time::Duration};
@@ -241,4 +241,86 @@ fn stop_during_button_hold_releases_button_promptly() {
     );
     assert!(!state.lock().unwrap().running);
     assert!(!state.lock().unwrap().pressed);
+}
+
+struct RetryPower {
+    release_attempts: Arc<AtomicUsize>,
+}
+
+impl PowerBackend for RetryPower {
+    fn inhibit(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    fn release(&mut self) -> Result<()> {
+        let attempt = self.release_attempts.fetch_add(1, Ordering::SeqCst);
+        if attempt == 0 {
+            Err(Error::Backend("intentional first-release failure".into()))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[test]
+fn failed_keep_awake_release_is_retried() {
+    let mut cfg = Config::default();
+    cfg.mode = Mode::KeepAwake;
+
+    let shared_cfg = cfg.shared();
+    let state = new_state();
+    let stop = Arc::new(AtomicBool::new(false));
+    let release_attempts = Arc::new(AtomicUsize::new(0));
+
+    let (c2, s2, st2) = (shared_cfg.clone(), state.clone(), stop.clone());
+    let attempts = release_attempts.clone();
+
+    let handle = thread::spawn(move || {
+        Engine::new(
+            c2,
+            Box::new(Rec(Arc::new(Mutex::new(Vec::new())))),
+            Box::new(RetryPower {
+                release_attempts: attempts,
+            }),
+            st2,
+            s2,
+        )
+        .run()
+        .unwrap();
+    });
+
+    // Wait until keep-awake has been enabled by the engine.
+    let mut enabled = false;
+    for _ in 0..200 {
+        if state.lock().unwrap().running {
+            enabled = true;
+        }
+        if enabled {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(enabled, "engine should start");
+
+    // Allow the first engine tick to acquire the keep-awake inhibitor.
+    thread::sleep(Duration::from_millis(300));
+
+    {
+        let mut config = shared_cfg.write().unwrap();
+        config.mode = Mode::Cursor;
+    }
+
+    // First release fails. The engine must retry after its retry interval.
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    while release_attempts.load(Ordering::SeqCst) < 2 && std::time::Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    stop.store(true, Ordering::Relaxed);
+    handle.join().unwrap();
+
+    assert!(
+        release_attempts.load(Ordering::SeqCst) >= 2,
+        "a failed release must be retried rather than treated as successful"
+    );
 }

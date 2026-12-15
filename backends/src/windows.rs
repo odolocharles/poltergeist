@@ -178,7 +178,13 @@ impl PowerBackend for WindowsPower {
 
     fn release(&mut self) -> Result<()> {
         // SAFETY: as above.
-        unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
-        Ok(())
+        let prev = unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+        if prev == 0 {
+            Err(Error::Backend(
+                "SetThreadExecutionState failed while releasing keep-awake".into(),
+            ))
+        } else {
+            Ok(())
+        }
     }
 }

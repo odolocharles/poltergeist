@@ -76,10 +76,16 @@ impl Engine {
         self.release_pressed();
 
         if self.awake {
-            if let Err(e) = self.power.release() {
-                self.log(&format!("keep-awake release failed: {e}"));
+            match self.power.release() {
+                Ok(()) => {
+                    self.awake = false;
+                    self.log("keep-awake OFF");
+                }
+                Err(e) => {
+                    self.awake_retry_at = Instant::now() + Duration::from_secs(5);
+                    self.log(&format!("keep-awake release failed during shutdown: {e}"));
+                }
             }
-            self.awake = false;
         }
 
         {
@@ -191,14 +197,22 @@ impl Engine {
                     }
                 }
             }
-        } else if !want && self.awake {
+        } else if !want && self.awake && Instant::now() >= self.awake_retry_at {
             match self.power.release() {
-                Ok(()) => self.log("keep-awake OFF"),
-                Err(e) => self.log(&format!("keep-awake release failed: {e}")),
+                Ok(()) => {
+                    self.awake = false;
+                    self.awake_error_logged = false;
+                    self.awake_retry_at = Instant::now();
+                    self.log("keep-awake OFF");
+                }
+                Err(e) => {
+                    self.awake_retry_at = Instant::now() + Duration::from_secs(5);
+                    if !self.awake_error_logged {
+                        self.log(&format!("keep-awake release failed; will retry: {e}"));
+                        self.awake_error_logged = true;
+                    }
+                }
             }
-            self.awake = false;
-            self.awake_error_logged = false;
-            self.awake_retry_at = Instant::now();
         }
     }
 

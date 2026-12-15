@@ -110,10 +110,22 @@ pub struct SystemdInhibit {
 
 impl PowerBackend for SystemdInhibit {
     fn inhibit(&mut self) -> Result<()> {
-        if self.child.is_some() {
-            return Ok(());
+        if let Some(child) = self.child.as_mut() {
+            match child.try_wait() {
+                Ok(None) => return Ok(()),
+                Ok(Some(status)) => {
+                    self.child = None;
+                    eprintln!("poltergeist: previous systemd-inhibit process exited: {status}");
+                }
+                Err(e) => {
+                    return Err(Error::Backend(format!(
+                        "cannot check systemd-inhibit process: {e}"
+                    )));
+                }
+            }
         }
-        let child = Command::new("systemd-inhibit")
+
+        let mut child = Command::new("systemd-inhibit")
             .args([
                 "--what=idle:sleep",
                 "--who=Poltergeist",
@@ -126,15 +138,60 @@ impl PowerBackend for SystemdInhibit {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| Error::Backend(format!("systemd-inhibit not available: {e}")))?;
-        self.child = Some(child);
-        Ok(())
+
+        // Give systemd-inhibit a moment to report immediate startup failures.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+
+        match child.try_wait() {
+            Ok(None) => {
+                self.child = Some(child);
+                Ok(())
+            }
+            Ok(Some(status)) => Err(Error::Backend(format!(
+                "systemd-inhibit exited during startup: {status}"
+            ))),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(Error::Backend(format!(
+                    "cannot verify systemd-inhibit startup: {e}"
+                )))
+            }
+        }
     }
 
     fn release(&mut self) -> Result<()> {
-        if let Some(mut c) = self.child.take() {
-            let _ = c.kill();
-            let _ = c.wait();
+        if let Some(mut child) = self.child.take() {
+            match child.try_wait() {
+                Ok(Some(_)) => return Ok(()),
+                Ok(None) => {}
+                Err(e) => {
+                    self.child = Some(child);
+                    return Err(Error::Backend(format!(
+                        "cannot check systemd-inhibit before release: {e}"
+                    )));
+                }
+            }
+
+            if let Err(e) = child.kill() {
+                // The process may have exited between try_wait and kill.
+                match child.try_wait() {
+                    Ok(Some(_)) => return Ok(()),
+                    _ => {
+                        self.child = Some(child);
+                        return Err(Error::Backend(format!("cannot stop systemd-inhibit: {e}")));
+                    }
+                }
+            }
+
+            if let Err(e) = child.wait() {
+                self.child = Some(child);
+                return Err(Error::Backend(format!(
+                    "cannot wait for systemd-inhibit shutdown: {e}"
+                )));
+            }
         }
+
         Ok(())
     }
 }
