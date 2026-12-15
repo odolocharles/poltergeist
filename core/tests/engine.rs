@@ -34,8 +34,12 @@ impl InputBackend for Rec {
 }
 struct NoPower;
 impl PowerBackend for NoPower {
-    fn inhibit(&mut self) -> Result<()> { Ok(()) }
-    fn release(&mut self) -> Result<()> { Ok(()) }
+    fn inhibit(&mut self) -> Result<()> {
+        Ok(())
+    }
+    fn release(&mut self) -> Result<()> {
+        Ok(())
+    }
 }
 
 #[test]
@@ -58,7 +62,9 @@ fn click_arrives_at_target_then_presses_and_releases_in_order() {
     let (c2, s2, st2) = (shared_cfg.clone(), state.clone(), stop.clone());
     let ev2 = events.clone();
     let h = thread::spawn(move || {
-        Engine::new(c2, Box::new(Rec(ev2)), Box::new(NoPower), st2, s2).run().unwrap();
+        Engine::new(c2, Box::new(Rec(ev2)), Box::new(NoPower), st2, s2)
+            .run()
+            .unwrap();
     });
 
     // Wait for 3 clicks (the engine disables auto-click itself afterwards).
@@ -72,18 +78,39 @@ fn click_arrives_at_target_then_presses_and_releases_in_order() {
     h.join().unwrap();
 
     let ev = events.lock().unwrap().clone();
-    assert_eq!(state.lock().unwrap().click_count, 3, "should click exactly max_clicks times");
-    assert!(!shared_cfg.read().unwrap().click.enabled, "auto-click disables itself at the limit");
+    assert_eq!(
+        state.lock().unwrap().click_count,
+        3,
+        "should click exactly max_clicks times"
+    );
+    assert!(
+        !shared_cfg.read().unwrap().click.enabled,
+        "auto-click disables itself at the limit"
+    );
 
     // Every press must be followed by a release, and the last pointer position
     // before each press must be exactly on the target.
-    let presses: Vec<usize> = ev.iter().enumerate().filter(|(_, e)| **e == Ev::Press).map(|(i, _)| i).collect();
+    let presses: Vec<usize> = ev
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| **e == Ev::Press)
+        .map(|(i, _)| i)
+        .collect();
     assert_eq!(presses.len(), 3);
     for i in presses {
         assert_eq!(ev[i + 1], Ev::Release, "press must be followed by release");
-        let last = ev[..i].iter().rev().find_map(|e| if let Ev::Move(x, y) = e { Some((*x, *y)) } else { None });
+        let last = ev[..i].iter().rev().find_map(|e| {
+            if let Ev::Move(x, y) = e {
+                Some((*x, *y))
+            } else {
+                None
+            }
+        });
         let (x, y) = last.expect("pointer must have moved before the first press");
-        assert!((x - 0.25).abs() < 1e-4 && (y - 0.75).abs() < 1e-4, "pointer must be on target before pressing, was {x},{y}");
+        assert!(
+            (x - 0.25).abs() < 1e-4 && (y - 0.75).abs() < 1e-4,
+            "pointer must be on target before pressing, was {x},{y}"
+        );
     }
     // All positions stay on screen.
     for e in &ev {

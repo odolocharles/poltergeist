@@ -1,6 +1,6 @@
 use crate::{
-    state::ClickEvent, Config, InputBackend, Mode, MovementStyle, PowerBackend, Result, SharedConfig,
-    SharedState,
+    state::ClickEvent, Config, InputBackend, Mode, MovementStyle, PowerBackend, Result,
+    SharedConfig, SharedState,
 };
 use rand::{rngs::ThreadRng, Rng};
 use std::{
@@ -115,7 +115,8 @@ impl Engine {
 
             if clicks && !was_clicking {
                 self.clicks_done = 0;
-                next_click = Instant::now() + secs(&mut rng, cfg.click.min_interval_s, cfg.click.max_interval_s);
+                next_click = Instant::now()
+                    + secs(&mut rng, cfg.click.min_interval_s, cfg.click.max_interval_s);
                 self.log("auto-click armed");
             }
             was_clicking = clicks;
@@ -127,15 +128,24 @@ impl Engine {
 
             if clicks && Instant::now() >= next_click {
                 self.do_click(&cfg, &mut rng)?;
-                next_click = Instant::now() + secs(&mut rng, cfg.click.min_interval_s, cfg.click.max_interval_s);
+                next_click = Instant::now()
+                    + secs(&mut rng, cfg.click.min_interval_s, cfg.click.max_interval_s);
                 if cfg.click.max_clicks > 0 && self.clicks_done >= cfg.click.max_clicks {
-                    self.cfg.write().unwrap_or_else(|e| e.into_inner()).click.enabled = false;
+                    self.cfg
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .click
+                        .enabled = false;
                     self.log("max clicks reached, auto-click disabled");
                 }
             }
 
             // Idle (keep-awake only) ticks slowly to save battery.
-            thread::sleep(Duration::from_millis(if moves || clicks { 20 } else { 250 }));
+            thread::sleep(Duration::from_millis(if moves || clicks {
+                20
+            } else {
+                250
+            }));
         }
         Ok(())
     }
@@ -209,19 +219,29 @@ impl Engine {
         self.input.press(c.button)?;
         self.lock().pressed = true;
         // Always release, even if stop was requested mid-press.
-        thread::sleep(Duration::from_millis(rng.gen_range(c.hold_ms_min..=c.hold_ms_max)));
+        thread::sleep(Duration::from_millis(
+            rng.gen_range(c.hold_ms_min..=c.hold_ms_max),
+        ));
         let released = self.input.release(c.button);
         {
             let mut s = self.lock();
             s.pressed = false;
             s.click_count += 1;
-            s.recent_clicks.push(ClickEvent { x: t.0, y: t.1, at: Instant::now() });
+            s.recent_clicks.push(ClickEvent {
+                x: t.0,
+                y: t.1,
+                at: Instant::now(),
+            });
             if s.recent_clicks.len() > 24 {
                 s.recent_clicks.remove(0);
             }
         }
         self.clicks_done += 1;
-        self.log(&format!("click at {:.1}%, {:.1}%", t.0 * 100.0, t.1 * 100.0));
+        self.log(&format!(
+            "click at {:.1}%, {:.1}%",
+            t.0 * 100.0,
+            t.1 * 100.0
+        ));
         released
     }
 
@@ -236,7 +256,11 @@ impl Engine {
         }
         let dur_ms = (150.0 + dist * 900.0).clamp(120.0, 1200.0);
         let steps = (dur_ms / STEP_MS as f32) as u32;
-        let bow = if humanize { rng.gen_range(-0.25..0.25f32) * dist } else { 0.0 };
+        let bow = if humanize {
+            rng.gen_range(-0.25..0.25f32) * dist
+        } else {
+            0.0
+        };
         let (nx, ny) = (-dy / dist, dx / dist);
 
         for i in 1..=steps {

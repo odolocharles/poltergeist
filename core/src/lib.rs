@@ -6,12 +6,17 @@ pub mod config;
 pub mod engine;
 pub mod paths;
 pub mod state;
+pub mod storage;
 
 pub use backend::{Button, InputBackend, PowerBackend};
 pub use config::{ClickConfig, Config, Mode, MovementStyle, SharedConfig};
 pub use engine::Engine;
 pub use paths::Paths;
 pub use state::{ClickEvent, Shared, SharedState};
+pub use storage::{
+    Application, ExecutionRecord, MonitoringTarget, Permission, Schedule, Store, Workflow,
+    WorkflowStep,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -21,6 +26,10 @@ pub enum Error {
     Config(#[from] serde_json::Error),
     #[error("backend error: {0}")]
     Backend(String),
+    #[error("storage error: {0}")]
+    Storage(String),
+    #[error("database error: {0}")]
+    Database(#[from] rusqlite::Error),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

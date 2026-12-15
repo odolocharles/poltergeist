@@ -11,3 +11,4 @@ serde_json.workspace = true
 directories.workspace = true
 rand.workspace = true
 thiserror.workspace = true
+rusqlite = { version = "0.32", features = ["bundled"] }

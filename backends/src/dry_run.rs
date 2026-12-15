@@ -14,7 +14,10 @@ pub struct DryRunPower {
 
 impl DryRunInput {
     pub fn quiet() -> Self {
-        Self { quiet: true, moves: 0 }
+        Self {
+            quiet: true,
+            moves: 0,
+        }
     }
 }
 impl DryRunPower {

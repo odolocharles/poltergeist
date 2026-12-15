@@ -34,7 +34,12 @@ type CGEventRef = *mut c_void;
 
 #[cfg_attr(target_os = "macos", link(name = "CoreGraphics", kind = "framework"))]
 extern "C" {
-    fn CGEventCreateMouseEvent(source: *const c_void, kind: u32, pos: CGPoint, button: u32) -> CGEventRef;
+    fn CGEventCreateMouseEvent(
+        source: *const c_void,
+        kind: u32,
+        pos: CGPoint,
+        button: u32,
+    ) -> CGEventRef;
     fn CGEventCreateKeyboardEvent(source: *const c_void, key: u16, down: bool) -> CGEventRef;
     fn CGEventSetIntegerValueField(event: CGEventRef, field: u32, value: i64);
     fn CGEventPost(tap: u32, event: CGEventRef);
@@ -45,7 +50,10 @@ extern "C" {
 extern "C" {
     fn CFRelease(cf: *const c_void);
 }
-#[cfg_attr(target_os = "macos", link(name = "ApplicationServices", kind = "framework"))]
+#[cfg_attr(
+    target_os = "macos",
+    link(name = "ApplicationServices", kind = "framework")
+)]
 extern "C" {
     fn AXIsProcessTrusted() -> bool;
 }
@@ -57,7 +65,9 @@ const KEY_SHIFT: u16 = 0x38;
 
 fn post(event: CGEventRef) -> Result<()> {
     if event.is_null() {
-        return Err(Error::Backend("macOS could not create the input event".into()));
+        return Err(Error::Backend(
+            "macOS could not create the input event".into(),
+        ));
     }
     // SAFETY: `event` is a valid, owned CGEvent; it is released right after posting.
     unsafe {
@@ -78,7 +88,9 @@ impl MacInput {
         if !unsafe { AXIsProcessTrusted() } {
             // Take the user straight to the right settings page.
             let _ = Command::new("open")
-                .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+                .arg(
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+                )
                 .spawn();
             return Err(Error::Backend(
                 "grant Poltergeist the Accessibility permission (System Settings, Privacy & Security), then press Start again"

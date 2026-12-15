@@ -35,10 +35,15 @@ pub fn run_desktop() -> eframe::Result<()> {
         .with_decorations(!CUSTOM_CHROME)
         .with_inner_size([1040.0, 760.0])
         .with_min_inner_size([820.0, 600.0]);
-    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/poltergeist.png")) {
+    if let Ok(icon) =
+        eframe::icon_data::from_png_bytes(include_bytes!("../../assets/poltergeist.png"))
+    {
         viewport = viewport.with_icon(icon);
     }
-    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    let options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
     eframe::run_native(
         "Poltergeist",
         options,
@@ -164,12 +169,16 @@ impl App {
             match NativeInput::new() {
                 Ok(i) => return (Box::new(i), Box::new(NativePower::default())),
                 Err(e) => {
-                    self.notice = format!("Real input is unavailable ({e}). Running in simulation instead.");
+                    self.notice =
+                        format!("Real input is unavailable ({e}). Running in simulation instead.");
                     self.simulate = true;
                 }
             }
         }
-        (Box::new(DryRunInput::quiet()), Box::new(DryRunPower::quiet()))
+        (
+            Box::new(DryRunInput::quiet()),
+            Box::new(DryRunPower::quiet()),
+        )
     }
 
     fn start_engine(&mut self) {
@@ -220,8 +229,18 @@ impl App {
             ui.selectable_value(&mut cfg.style, MovementStyle::Jitter, "Jitter");
             ui.selectable_value(&mut cfg.style, MovementStyle::Circle, "Circle");
         });
-        ui.add(egui::Slider::new(&mut cfg.min_interval_s, 0.2..=120.0).logarithmic(true).text("min wait").suffix(" s"));
-        ui.add(egui::Slider::new(&mut cfg.max_interval_s, 0.2..=120.0).logarithmic(true).text("max wait").suffix(" s"));
+        ui.add(
+            egui::Slider::new(&mut cfg.min_interval_s, 0.2..=120.0)
+                .logarithmic(true)
+                .text("min wait")
+                .suffix(" s"),
+        );
+        ui.add(
+            egui::Slider::new(&mut cfg.max_interval_s, 0.2..=120.0)
+                .logarithmic(true)
+                .text("max wait")
+                .suffix(" s"),
+        );
         ui.add(egui::Slider::new(&mut cfg.radius, 0.01..=0.5).text("range"));
         ui.checkbox(&mut cfg.humanize, "Human-like curved paths");
         ui.add(egui::Slider::new(&mut cfg.idle_key_chance, 0.0..=1.0).text("idle key tap chance"));
@@ -237,27 +256,69 @@ impl App {
                 ui.selectable_value(&mut cfg.click.button, Button::Middle, "Middle");
             });
             let mut xp = cfg.click.x * 100.0;
-            if ui.add(egui::Slider::new(&mut xp, 0.0..=100.0).text("spot X").suffix("%")).changed() {
+            if ui
+                .add(
+                    egui::Slider::new(&mut xp, 0.0..=100.0)
+                        .text("spot X")
+                        .suffix("%"),
+                )
+                .changed()
+            {
                 cfg.click.x = xp / 100.0;
             }
             let mut yp = cfg.click.y * 100.0;
-            if ui.add(egui::Slider::new(&mut yp, 0.0..=100.0).text("spot Y").suffix("%")).changed() {
+            if ui
+                .add(
+                    egui::Slider::new(&mut yp, 0.0..=100.0)
+                        .text("spot Y")
+                        .suffix("%"),
+                )
+                .changed()
+            {
                 cfg.click.y = yp / 100.0;
             }
-            ui.label(RichText::new("Tip: click inside the preview to pick the spot.").weak().small());
-            ui.add(egui::Slider::new(&mut cfg.click.min_interval_s, 0.2..=300.0).logarithmic(true).text("min wait").suffix(" s"));
-            ui.add(egui::Slider::new(&mut cfg.click.max_interval_s, 0.2..=300.0).logarithmic(true).text("max wait").suffix(" s"));
-            ui.add(egui::Slider::new(&mut cfg.click.hold_ms_min, 10..=400).text("hold min").suffix(" ms"));
-            ui.add(egui::Slider::new(&mut cfg.click.hold_ms_max, 10..=400).text("hold max").suffix(" ms"));
+            ui.label(
+                RichText::new("Tip: click inside the preview to pick the spot.")
+                    .weak()
+                    .small(),
+            );
+            ui.add(
+                egui::Slider::new(&mut cfg.click.min_interval_s, 0.2..=300.0)
+                    .logarithmic(true)
+                    .text("min wait")
+                    .suffix(" s"),
+            );
+            ui.add(
+                egui::Slider::new(&mut cfg.click.max_interval_s, 0.2..=300.0)
+                    .logarithmic(true)
+                    .text("max wait")
+                    .suffix(" s"),
+            );
+            ui.add(
+                egui::Slider::new(&mut cfg.click.hold_ms_min, 10..=400)
+                    .text("hold min")
+                    .suffix(" ms"),
+            );
+            ui.add(
+                egui::Slider::new(&mut cfg.click.hold_ms_max, 10..=400)
+                    .text("hold max")
+                    .suffix(" ms"),
+            );
             ui.add(egui::Slider::new(&mut cfg.click.scatter, 0.0..=0.05).text("scatter"));
-            ui.add(egui::Slider::new(&mut cfg.click.max_clicks, 0..=1000).text("max clicks (0 = no limit)"));
+            ui.add(
+                egui::Slider::new(&mut cfg.click.max_clicks, 0..=1000)
+                    .text("max clicks (0 = no limit)"),
+            );
         });
 
         ui.add_space(10.0);
         ui.separator();
         ui.label(RichText::new("Display and safety").strong());
         ui.checkbox(&mut cfg.show_overlay, "Show pointer overlay on screen");
-        ui.checkbox(&mut self.simulate, "Simulation only (never touches your real mouse)");
+        ui.checkbox(
+            &mut self.simulate,
+            "Simulation only (never touches your real mouse)",
+        );
 
         cfg.sanitize();
         if *cfg != before {
@@ -270,14 +331,29 @@ impl App {
         ui.add_space(4.0);
         ui.label(RichText::new("Live preview").strong());
         let width = ui.available_width().min(700.0);
-        let (resp, painter) = ui.allocate_painter(Vec2::new(width, width * 9.0 / 16.0), Sense::click_and_drag());
+        let (resp, painter) = ui.allocate_painter(
+            Vec2::new(width, width * 9.0 / 16.0),
+            Sense::click_and_drag(),
+        );
         let rect = resp.rect;
         painter.rect_filled(rect, 6.0, Color32::from_rgb(18, 22, 30));
         for i in 1..10 {
             let f = i as f32 / 10.0;
             let c = Color32::from_rgba_unmultiplied(255, 255, 255, 10);
-            painter.line_segment([Pos2::new(rect.left() + rect.width() * f, rect.top()), Pos2::new(rect.left() + rect.width() * f, rect.bottom())], Stroke::new(1.0, c));
-            painter.line_segment([Pos2::new(rect.left(), rect.top() + rect.height() * f), Pos2::new(rect.right(), rect.top() + rect.height() * f)], Stroke::new(1.0, c));
+            painter.line_segment(
+                [
+                    Pos2::new(rect.left() + rect.width() * f, rect.top()),
+                    Pos2::new(rect.left() + rect.width() * f, rect.bottom()),
+                ],
+                Stroke::new(1.0, c),
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(rect.left(), rect.top() + rect.height() * f),
+                    Pos2::new(rect.right(), rect.top() + rect.height() * f),
+                ],
+                Stroke::new(1.0, c),
+            );
         }
         let (target, enabled) = {
             let c = self.cfg.read().unwrap_or_else(|e| e.into_inner());
@@ -287,8 +363,14 @@ impl App {
             let p = to_screen(rect, target);
             let col = Color32::from_rgb(255, 200, 60);
             painter.circle_stroke(p, 10.0, Stroke::new(1.5, col));
-            painter.line_segment([p - Vec2::new(16.0, 0.0), p + Vec2::new(16.0, 0.0)], Stroke::new(1.5, col));
-            painter.line_segment([p - Vec2::new(0.0, 16.0), p + Vec2::new(0.0, 16.0)], Stroke::new(1.5, col));
+            painter.line_segment(
+                [p - Vec2::new(16.0, 0.0), p + Vec2::new(16.0, 0.0)],
+                Stroke::new(1.5, col),
+            );
+            painter.line_segment(
+                [p - Vec2::new(0.0, 16.0), p + Vec2::new(0.0, 16.0)],
+                Stroke::new(1.5, col),
+            );
         }
         paint_pointer(&painter, rect, snap, 1.0);
         if resp.clicked() || resp.dragged() {
@@ -299,7 +381,13 @@ impl App {
                 self.dirty_since = Some(Instant::now());
             }
         }
-        painter.text(rect.left_top() + Vec2::new(8.0, 6.0), Align2::LEFT_TOP, if self.simulate { "SIMULATION" } else { "LIVE" }, FontId::proportional(11.0), Color32::from_gray(140));
+        painter.text(
+            rect.left_top() + Vec2::new(8.0, 6.0),
+            Align2::LEFT_TOP,
+            if self.simulate { "SIMULATION" } else { "LIVE" },
+            FontId::proportional(11.0),
+            Color32::from_gray(140),
+        );
 
         ui.add_space(10.0);
         ui.group(|ui| {
@@ -336,15 +424,25 @@ impl App {
             });
         });
         if let Some(p) = &self.paths {
-            ui.label(RichText::new(format!("Screenshots: {}", p.screenshots.display())).weak().small());
-            ui.label(RichText::new(format!("Recordings:  {}", p.recordings.display())).weak().small());
+            ui.label(
+                RichText::new(format!("Screenshots: {}", p.screenshots.display()))
+                    .weak()
+                    .small(),
+            );
+            ui.label(
+                RichText::new(format!("Recordings:  {}", p.recordings.display()))
+                    .weak()
+                    .small(),
+            );
         }
         ui.add_space(6.0);
-        egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
-            for line in &snap.log {
-                ui.label(RichText::new(line).monospace().small());
-            }
-        });
+        egui::ScrollArea::vertical()
+            .max_height(140.0)
+            .show(ui, |ui| {
+                for line in &snap.log {
+                    ui.label(RichText::new(line).monospace().small());
+                }
+            });
     }
 
     fn aim_at_test_pad(&mut self, ctx: &egui::Context) {
@@ -390,10 +488,12 @@ impl App {
                 .with_fullscreen(true)
                 .with_taskbar(false),
             move |ctx, _class| {
-                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
-                    let rect = ui.max_rect();
-                    paint_pointer(ui.painter(), rect, &snap2, 2.0);
-                });
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        let rect = ui.max_rect();
+                        paint_pointer(ui.painter(), rect, &snap2, 2.0);
+                    });
                 ctx.request_repaint_after(Duration::from_millis(16));
             },
         );
@@ -403,7 +503,12 @@ impl App {
 impl App {
     /// Phone layout: one column, one big button. Keep-awake only.
     fn update_mobile(&mut self, ctx: &egui::Context) {
-        if self.worker.as_ref().map(|h| h.is_finished()).unwrap_or(false) {
+        if self
+            .worker
+            .as_ref()
+            .map(|h| h.is_finished())
+            .unwrap_or(false)
+        {
             if let Some(h) = self.worker.take() {
                 let _ = h.join();
             }
@@ -438,7 +543,11 @@ impl App {
 
                     ui.add_space(16.0);
                     ui.label(match snap.uptime {
-                        Some(d) => format!("● Screen held awake for {} min {} s", d.as_secs() / 60, d.as_secs() % 60),
+                        Some(d) => format!(
+                            "● Screen held awake for {} min {} s",
+                            d.as_secs() / 60,
+                            d.as_secs() % 60
+                        ),
                         None => "○ The screen may turn off".to_string(),
                     });
                     ui.add_space(20.0);
@@ -497,11 +606,26 @@ fn window_button(ui: &mut egui::Ui, kind: WinBtn) -> egui::Response {
             p.line_segment([c + Vec2::new(-5.0, 3.0), c + Vec2::new(5.0, 3.0)], st);
         }
         WinBtn::Maximize => {
-            p.rect_stroke(Rect::from_center_size(c, Vec2::splat(10.0)), 1.0, st, egui::StrokeKind::Inside);
+            p.rect_stroke(
+                Rect::from_center_size(c, Vec2::splat(10.0)),
+                1.0,
+                st,
+                egui::StrokeKind::Inside,
+            );
         }
         WinBtn::Restore => {
-            p.rect_stroke(Rect::from_center_size(c + Vec2::new(1.5, -1.5), Vec2::splat(8.0)), 1.0, st, egui::StrokeKind::Inside);
-            p.rect_stroke(Rect::from_center_size(c + Vec2::new(-1.5, 1.5), Vec2::splat(8.0)), 1.0, st, egui::StrokeKind::Inside);
+            p.rect_stroke(
+                Rect::from_center_size(c + Vec2::new(1.5, -1.5), Vec2::splat(8.0)),
+                1.0,
+                st,
+                egui::StrokeKind::Inside,
+            );
+            p.rect_stroke(
+                Rect::from_center_size(c + Vec2::new(-1.5, 1.5), Vec2::splat(8.0)),
+                1.0,
+                st,
+                egui::StrokeKind::Inside,
+            );
         }
         WinBtn::Close => {
             p.line_segment([c + Vec2::new(-5.0, -5.0), c + Vec2::new(5.0, 5.0)], st);
@@ -518,7 +642,9 @@ fn resize_edges(ctx: &egui::Context) {
     if vp.maximized.unwrap_or(false) || vp.fullscreen.unwrap_or(false) {
         return;
     }
-    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
     let r = ctx.content_rect();
     let m = 5.0;
     let (l, rt) = (pos.x < r.left() + m, pos.x > r.right() - m);
@@ -543,7 +669,10 @@ fn resize_edges(ctx: &egui::Context) {
 }
 
 fn to_screen(rect: Rect, p: (f32, f32)) -> Pos2 {
-    Pos2::new(rect.left() + rect.width() * p.0, rect.top() + rect.height() * p.1)
+    Pos2::new(
+        rect.left() + rect.width() * p.0,
+        rect.top() + rect.height() * p.1,
+    )
 }
 
 /// Draws the pointer ring and click ripples. `scale` enlarges them for the on-screen overlay.
@@ -551,7 +680,11 @@ fn paint_pointer(painter: &egui::Painter, rect: Rect, snap: &Snap, scale: f32) {
     for (x, y, age) in &snap.clicks {
         if *age < 0.9 {
             let a = ((1.0 - age / 0.9) * 220.0) as u8;
-            painter.circle_stroke(to_screen(rect, (*x, *y)), (8.0 + age * 60.0) * scale, Stroke::new(3.0, Color32::from_rgba_unmultiplied(80, 200, 255, a)));
+            painter.circle_stroke(
+                to_screen(rect, (*x, *y)),
+                (8.0 + age * 60.0) * scale,
+                Stroke::new(3.0, Color32::from_rgba_unmultiplied(80, 200, 255, a)),
+            );
         }
     }
     if !snap.running {
@@ -559,9 +692,17 @@ fn paint_pointer(painter: &egui::Painter, rect: Rect, snap: &Snap, scale: f32) {
     }
     let p = to_screen(rect, snap.pos);
     if snap.pressed {
-        painter.circle_filled(p, 22.0 * scale, Color32::from_rgba_unmultiplied(255, 150, 40, 120));
+        painter.circle_filled(
+            p,
+            22.0 * scale,
+            Color32::from_rgba_unmultiplied(255, 150, 40, 120),
+        );
     }
-    painter.circle_stroke(p, 14.0 * scale, Stroke::new(3.0, Color32::from_rgb(255, 80, 80)));
+    painter.circle_stroke(
+        p,
+        14.0 * scale,
+        Stroke::new(3.0, Color32::from_rgb(255, 80, 80)),
+    );
     painter.circle_filled(p, 4.0 * scale, Color32::from_rgb(255, 80, 80));
 }
 
@@ -572,7 +713,12 @@ impl eframe::App for App {
             return;
         }
         // Reap a worker that ended on its own (error, or it was stopped elsewhere).
-        if self.worker.as_ref().map(|h| h.is_finished()).unwrap_or(false) {
+        if self
+            .worker
+            .as_ref()
+            .map(|h| h.is_finished())
+            .unwrap_or(false)
+        {
             if let Some(h) = self.worker.take() {
                 let _ = h.join();
             }
@@ -622,25 +768,55 @@ impl eframe::App for App {
                 ui.heading("👻 Poltergeist");
                 ui.separator();
                 if self.running() {
-                    if ui.add(egui::Button::new(RichText::new("⏹  Stop").size(16.0)).fill(Color32::from_rgb(170, 50, 50))).clicked() {
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("⏹  Stop").size(16.0))
+                                .fill(Color32::from_rgb(170, 50, 50)),
+                        )
+                        .clicked()
+                    {
                         self.stop_engine();
                     }
-                } else if ui.add(egui::Button::new(RichText::new("▶  Start").size(16.0)).fill(Color32::from_rgb(40, 140, 80))).clicked() {
+                } else if ui
+                    .add(
+                        egui::Button::new(RichText::new("▶  Start").size(16.0))
+                            .fill(Color32::from_rgb(40, 140, 80)),
+                    )
+                    .clicked()
+                {
                     self.start_engine();
                 }
-                ui.label(if self.running() { if self.simulate { "● running (simulation)" } else { "● running" } } else { "○ stopped" });
+                ui.label(if self.running() {
+                    if self.simulate {
+                        "● running (simulation)"
+                    } else {
+                        "● running"
+                    }
+                } else {
+                    "○ stopped"
+                });
                 ui.label(RichText::new("offline · local only").weak());
                 if CUSTOM_CHROME {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if window_button(ui, WinBtn::Close).on_hover_text("Close").clicked() {
+                        if window_button(ui, WinBtn::Close)
+                            .on_hover_text("Close")
+                            .clicked()
+                        {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                         let maxed = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-                        let (kind, tip) = if maxed { (WinBtn::Restore, "Restore to window") } else { (WinBtn::Maximize, "Maximize") };
+                        let (kind, tip) = if maxed {
+                            (WinBtn::Restore, "Restore to window")
+                        } else {
+                            (WinBtn::Maximize, "Maximize")
+                        };
                         if window_button(ui, kind).on_hover_text(tip).clicked() {
                             toggle_maximize(ctx);
                         }
-                        if window_button(ui, WinBtn::Minimize).on_hover_text("Minimize").clicked() {
+                        if window_button(ui, WinBtn::Minimize)
+                            .on_hover_text("Minimize")
+                            .clicked()
+                        {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                         }
                     });
@@ -650,25 +826,35 @@ impl eframe::App for App {
         });
 
         // Notices live in a fixed bottom bar so they never shift the layout.
-        egui::TopBottomPanel::bottom("status").exact_height(24.0).show(ctx, |ui| {
-            ui.horizontal_centered(|ui| {
-                if self.notice.is_empty() {
-                    ui.label(RichText::new("Ready").weak());
-                } else {
-                    ui.label(RichText::new(&self.notice).color(Color32::from_rgb(255, 200, 60)));
-                }
+        egui::TopBottomPanel::bottom("status")
+            .exact_height(24.0)
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    if self.notice.is_empty() {
+                        ui.label(RichText::new("Ready").weak());
+                    } else {
+                        ui.label(
+                            RichText::new(&self.notice).color(Color32::from_rgb(255, 200, 60)),
+                        );
+                    }
+                });
             });
-        });
 
-        egui::SidePanel::left("settings").min_width(310.0).show(ctx, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| self.settings_ui(ui));
-        });
+        egui::SidePanel::left("settings")
+            .min_width(310.0)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| self.settings_ui(ui));
+            });
 
         egui::CentralPanel::default().show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| self.main_ui(ctx, ui, &snap));
         });
 
-        let overlay_on = self.cfg.read().unwrap_or_else(|e| e.into_inner()).show_overlay;
+        let overlay_on = self
+            .cfg
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .show_overlay;
         if overlay_on {
             self.overlay(ctx, &snap);
         }
@@ -687,7 +873,6 @@ impl Drop for App {
     }
 }
 
-
 // ------------------------------------------------------------------ Android
 #[cfg(target_os = "android")]
 mod android {
@@ -701,11 +886,17 @@ mod android {
 
     impl PowerBackend for KeepScreenOn {
         fn inhibit(&mut self) -> Result<()> {
-            self.0.set_window_flags(WindowManagerFlags::KEEP_SCREEN_ON, WindowManagerFlags::empty());
+            self.0.set_window_flags(
+                WindowManagerFlags::KEEP_SCREEN_ON,
+                WindowManagerFlags::empty(),
+            );
             Ok(())
         }
         fn release(&mut self) -> Result<()> {
-            self.0.set_window_flags(WindowManagerFlags::empty(), WindowManagerFlags::KEEP_SCREEN_ON);
+            self.0.set_window_flags(
+                WindowManagerFlags::empty(),
+                WindowManagerFlags::KEEP_SCREEN_ON,
+            );
             Ok(())
         }
     }
@@ -719,7 +910,10 @@ pub fn android_main(app: android_activity::AndroidApp) {
     if let Some(dir) = app.internal_data_path() {
         poltergeist_core::paths::set_config_dir(dir.join("config"));
     }
-    let options = eframe::NativeOptions { android_app: Some(app.clone()), ..Default::default() };
+    let options = eframe::NativeOptions {
+        android_app: Some(app.clone()),
+        ..Default::default()
+    };
     let _ = eframe::run_native(
         "Poltergeist",
         options,

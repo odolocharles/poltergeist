@@ -30,8 +30,14 @@ impl UinputInput {
         keys.insert(Key::KEY_LEFTSHIFT);
         let mut rel = AttributeSet::<RelativeAxisType>::new();
         rel.insert(RelativeAxisType::REL_WHEEL); // helps some stacks classify it as a mouse-like device
-        let x = UinputAbsSetup::new(AbsoluteAxisType::ABS_X, AbsInfo::new(0, 0, ABS_MAX, 0, 0, 0));
-        let y = UinputAbsSetup::new(AbsoluteAxisType::ABS_Y, AbsInfo::new(0, 0, ABS_MAX, 0, 0, 0));
+        let x = UinputAbsSetup::new(
+            AbsoluteAxisType::ABS_X,
+            AbsInfo::new(0, 0, ABS_MAX, 0, 0, 0),
+        );
+        let y = UinputAbsSetup::new(
+            AbsoluteAxisType::ABS_Y,
+            AbsInfo::new(0, 0, ABS_MAX, 0, 0, 0),
+        );
 
         let dev = VirtualDeviceBuilder::new()
             .map_err(|e| {

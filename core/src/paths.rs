@@ -24,6 +24,12 @@ pub fn config_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".poltergeist"))
 }
 
+/// Canonical location of Poltergeist's persistent SQLite database.
+/// Kept separate from the user-configurable screenshots/recordings directory.
+pub fn database_path() -> PathBuf {
+    config_dir().join("poltergeist.sqlite3")
+}
+
 impl Paths {
     /// Creates `Poltergeist/screenshots` and `Poltergeist/screen-recordings`
     /// on first run. Falls back to home, then the working directory, so it
@@ -41,6 +47,10 @@ impl Paths {
         let recordings = root.join("screen-recordings");
         fs::create_dir_all(&screenshots)?;
         fs::create_dir_all(&recordings)?;
-        Ok(Self { root, screenshots, recordings })
+        Ok(Self {
+            root,
+            screenshots,
+            recordings,
+        })
     }
 }

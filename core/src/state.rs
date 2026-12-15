@@ -38,5 +38,8 @@ impl Shared {
 pub type SharedState = Arc<Mutex<Shared>>;
 
 pub fn new_state() -> SharedState {
-    Arc::new(Mutex::new(Shared { pos: (0.5, 0.5), ..Shared::default() }))
+    Arc::new(Mutex::new(Shared {
+        pos: (0.5, 0.5),
+        ..Shared::default()
+    }))
 }

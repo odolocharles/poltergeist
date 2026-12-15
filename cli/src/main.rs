@@ -12,7 +12,11 @@ use std::sync::{
 };
 
 #[derive(Parser)]
-#[command(name = "poltergeist", version, about = "Keep-awake, cursor and click automator. Fully offline.")]
+#[command(
+    name = "poltergeist",
+    version,
+    about = "Keep-awake, cursor and click automator. Fully offline."
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -52,7 +56,11 @@ fn main() {
 }
 
 fn parse_spot(s: &str) -> Result<(f32, f32)> {
-    let bad = || Error::Backend(format!("--click-at expects 'X,Y' percentages like 50,50 (got '{s}')"));
+    let bad = || {
+        Error::Backend(format!(
+            "--click-at expects 'X,Y' percentages like 50,50 (got '{s}')"
+        ))
+    };
     let (a, b) = s.split_once(',').ok_or_else(bad)?;
     let x: f32 = a.trim().parse().map_err(|_| bad())?;
     let y: f32 = b.trim().parse().map_err(|_| bad())?;
@@ -73,7 +81,13 @@ fn real_main() -> Result<()> {
             println!("screenshots: {}", p.screenshots.display());
             println!("recordings:  {}", p.recordings.display());
         }
-        Cmd::Run { dry_run, mode, click_at, click_every, max_clicks } => {
+        Cmd::Run {
+            dry_run,
+            mode,
+            click_at,
+            click_every,
+            max_clicks,
+        } => {
             let mut cfg = Config::load_or_create()?;
             if let Some(m) = mode {
                 cfg.mode = match m.as_str() {
@@ -107,14 +121,27 @@ fn real_main() -> Result<()> {
             ctrlc::set_handler(move || s.store(true, Ordering::Relaxed))
                 .map_err(|e| Error::Backend(e.to_string()))?;
 
-            let (input, power): (Box<dyn InputBackend + Send>, Box<dyn PowerBackend + Send>) = if dry_run {
-                (Box::new(DryRunInput::default()), Box::new(DryRunPower::default()))
-            } else {
-                (Box::new(NativeInput::new()?), Box::new(NativePower::default()))
-            };
+            let (input, power): (Box<dyn InputBackend + Send>, Box<dyn PowerBackend + Send>) =
+                if dry_run {
+                    (
+                        Box::new(DryRunInput::default()),
+                        Box::new(DryRunPower::default()),
+                    )
+                } else {
+                    (
+                        Box::new(NativeInput::new()?),
+                        Box::new(NativePower::default()),
+                    )
+                };
 
-            eprintln!("poltergeist: running (mode {:?}, click {}). Ctrl+C to stop.", cfg.mode, if cfg.click.enabled { "on" } else { "off" });
-            Engine::new(cfg.shared(), input, power, stop, new_state()).verbose(true).run()?;
+            eprintln!(
+                "poltergeist: running (mode {:?}, click {}). Ctrl+C to stop.",
+                cfg.mode,
+                if cfg.click.enabled { "on" } else { "off" }
+            );
+            Engine::new(cfg.shared(), input, power, stop, new_state())
+                .verbose(true)
+                .run()?;
         }
     }
     Ok(())

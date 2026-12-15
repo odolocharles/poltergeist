@@ -69,17 +69,46 @@ const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
 const ES_DISPLAY_REQUIRED: u32 = 0x0000_0002;
 
 fn mouse(flags: u32, dx: i32, dy: i32) -> Input {
-    Input { kind: INPUT_MOUSE, u: InputUnion { mi: MouseInput { dx, dy, mouse_data: 0, flags, time: 0, extra: 0 } } }
+    Input {
+        kind: INPUT_MOUSE,
+        u: InputUnion {
+            mi: MouseInput {
+                dx,
+                dy,
+                mouse_data: 0,
+                flags,
+                time: 0,
+                extra: 0,
+            },
+        },
+    }
 }
 
 fn key(vk: u16, up: bool) -> Input {
     let flags = if up { KEYEVENTF_KEYUP } else { 0 };
-    Input { kind: INPUT_KEYBOARD, u: InputUnion { ki: KeybdInput { vk, scan: 0, flags, time: 0, extra: 0 } } }
+    Input {
+        kind: INPUT_KEYBOARD,
+        u: InputUnion {
+            ki: KeybdInput {
+                vk,
+                scan: 0,
+                flags,
+                time: 0,
+                extra: 0,
+            },
+        },
+    }
 }
 
 fn send(inputs: &[Input]) -> Result<()> {
     // SAFETY: `inputs` is a valid slice of correctly laid out INPUT structs.
-    let sent = unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<Input>() as i32) };
+    let sent = unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<Input>() as i32,
+        )
+    };
     if sent as usize == inputs.len() {
         Ok(())
     } else {
@@ -137,7 +166,9 @@ pub struct WindowsPower;
 impl PowerBackend for WindowsPower {
     fn inhibit(&mut self) -> Result<()> {
         // SAFETY: plain Win32 call with flag constants.
-        let prev = unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) };
+        let prev = unsafe {
+            SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
+        };
         if prev == 0 {
             Err(Error::Backend("SetThreadExecutionState failed".into()))
         } else {

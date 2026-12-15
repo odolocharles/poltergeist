@@ -42,7 +42,10 @@ struct Controller {
 type Backends = (Box<dyn InputBackend + Send>, Box<dyn PowerBackend + Send>);
 
 fn dry() -> Backends {
-    (Box::new(DryRunInput::quiet()), Box::new(DryRunPower::quiet()))
+    (
+        Box::new(DryRunInput::quiet()),
+        Box::new(DryRunPower::quiet()),
+    )
 }
 
 impl Controller {
@@ -89,9 +92,14 @@ impl Controller {
             dry()
         } else {
             match NativeInput::new() {
-                Ok(i) => (Box::new(i) as Box<dyn InputBackend + Send>, Box::new(NativePower::default()) as Box<dyn PowerBackend + Send>),
+                Ok(i) => (
+                    Box::new(i) as Box<dyn InputBackend + Send>,
+                    Box::new(NativePower::default()) as Box<dyn PowerBackend + Send>,
+                ),
                 Err(e) => {
-                    notice = Some(format!("Real input is unavailable ({e}). Running in simulation."));
+                    notice = Some(format!(
+                        "Real input is unavailable ({e}). Running in simulation."
+                    ));
                     self.simulate.set(true);
                     dry()
                 }
@@ -123,7 +131,12 @@ impl Controller {
 
     /// Cleans up a worker that ended by itself (for example after an error).
     fn reap(&self) -> Option<String> {
-        let done = self.worker.borrow().as_ref().map(|h| h.is_finished()).unwrap_or(false);
+        let done = self
+            .worker
+            .borrow()
+            .as_ref()
+            .map(|h| h.is_finished())
+            .unwrap_or(false);
         if !done {
             return None;
         }
@@ -131,7 +144,12 @@ impl Controller {
             let _ = h.join();
         }
         *self.stop.borrow_mut() = None;
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).error.take().map(|e| format!("Engine stopped: {e}"))
+        self.shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .error
+            .take()
+            .map(|e| format!("Engine stopped: {e}"))
     }
 }
 
@@ -229,35 +247,194 @@ fn build_ui(app: &adw::Application) {
 
     let g = adw::PreferencesGroup::new();
     g.set_title("What should it do?");
-    bind_combo(&ctl, &g, "Mode", &["Keep awake", "Move cursor", "Both"],
-        |c| match c.mode { Mode::KeepAwake => 0, Mode::Cursor => 1, Mode::Both => 2 },
-        |c, v| c.mode = match v { 0 => Mode::KeepAwake, 1 => Mode::Cursor, _ => Mode::Both });
+    bind_combo(
+        &ctl,
+        &g,
+        "Mode",
+        &["Keep awake", "Move cursor", "Both"],
+        |c| match c.mode {
+            Mode::KeepAwake => 0,
+            Mode::Cursor => 1,
+            Mode::Both => 2,
+        },
+        |c, v| {
+            c.mode = match v {
+                0 => Mode::KeepAwake,
+                1 => Mode::Cursor,
+                _ => Mode::Both,
+            }
+        },
+    );
     page.add(&g);
 
     let g = adw::PreferencesGroup::new();
     g.set_title("Cursor movement");
-    bind_combo(&ctl, &g, "Style", &["Random", "Jitter", "Circle"],
-        |c| match c.style { MovementStyle::Random => 0, MovementStyle::Jitter => 1, MovementStyle::Circle => 2 },
-        |c, v| c.style = match v { 0 => MovementStyle::Random, 1 => MovementStyle::Jitter, _ => MovementStyle::Circle });
-    bind_spin(&ctl, &g, "Minimum wait (s)", (0.2, 120.0, 0.5), 1, 1.0, |c| c.min_interval_s, |c, v| c.min_interval_s = v, &mut syncers);
-    bind_spin(&ctl, &g, "Maximum wait (s)", (0.2, 120.0, 0.5), 1, 1.0, |c| c.max_interval_s, |c, v| c.max_interval_s = v, &mut syncers);
-    bind_spin(&ctl, &g, "Range (% of screen)", (1.0, 50.0, 1.0), 0, 100.0, |c| c.radius as f64, |c, v| c.radius = v as f32, &mut syncers);
-    bind_switch(&ctl, &g, "Human-like curved paths", |c| c.humanize, |c, v| c.humanize = v, &mut syncers);
+    bind_combo(
+        &ctl,
+        &g,
+        "Style",
+        &["Random", "Jitter", "Circle"],
+        |c| match c.style {
+            MovementStyle::Random => 0,
+            MovementStyle::Jitter => 1,
+            MovementStyle::Circle => 2,
+        },
+        |c, v| {
+            c.style = match v {
+                0 => MovementStyle::Random,
+                1 => MovementStyle::Jitter,
+                _ => MovementStyle::Circle,
+            }
+        },
+    );
+    bind_spin(
+        &ctl,
+        &g,
+        "Minimum wait (s)",
+        (0.2, 120.0, 0.5),
+        1,
+        1.0,
+        |c| c.min_interval_s,
+        |c, v| c.min_interval_s = v,
+        &mut syncers,
+    );
+    bind_spin(
+        &ctl,
+        &g,
+        "Maximum wait (s)",
+        (0.2, 120.0, 0.5),
+        1,
+        1.0,
+        |c| c.max_interval_s,
+        |c, v| c.max_interval_s = v,
+        &mut syncers,
+    );
+    bind_spin(
+        &ctl,
+        &g,
+        "Range (% of screen)",
+        (1.0, 50.0, 1.0),
+        0,
+        100.0,
+        |c| c.radius as f64,
+        |c, v| c.radius = v as f32,
+        &mut syncers,
+    );
+    bind_switch(
+        &ctl,
+        &g,
+        "Human-like curved paths",
+        |c| c.humanize,
+        |c, v| c.humanize = v,
+        &mut syncers,
+    );
     page.add(&g);
 
     let g = adw::PreferencesGroup::new();
     g.set_title("Auto-click");
-    bind_switch(&ctl, &g, "Click automatically", |c| c.click.enabled, |c, v| c.click.enabled = v, &mut syncers);
-    bind_combo(&ctl, &g, "Button", &["Left", "Right", "Middle"],
-        |c| match c.click.button { Button::Left => 0, Button::Right => 1, Button::Middle => 2 },
-        |c, v| c.click.button = match v { 0 => Button::Left, 1 => Button::Right, _ => Button::Middle });
-    let spot_x = bind_spin(&ctl, &g, "Spot X (%)", (0.0, 100.0, 1.0), 1, 100.0, |c| c.click.x as f64, |c, v| c.click.x = v as f32, &mut syncers);
-    let spot_y = bind_spin(&ctl, &g, "Spot Y (%)", (0.0, 100.0, 1.0), 1, 100.0, |c| c.click.y as f64, |c, v| c.click.y = v as f32, &mut syncers);
-    bind_spin(&ctl, &g, "Minimum wait (s)", (0.2, 300.0, 0.5), 1, 1.0, |c| c.click.min_interval_s, |c, v| c.click.min_interval_s = v, &mut syncers);
-    bind_spin(&ctl, &g, "Maximum wait (s)", (0.2, 300.0, 0.5), 1, 1.0, |c| c.click.max_interval_s, |c, v| c.click.max_interval_s = v, &mut syncers);
-    bind_spin(&ctl, &g, "Hold at least (ms)", (10.0, 400.0, 5.0), 0, 1.0, |c| c.click.hold_ms_min as f64, |c, v| c.click.hold_ms_min = v as u64, &mut syncers);
-    bind_spin(&ctl, &g, "Hold at most (ms)", (10.0, 400.0, 5.0), 0, 1.0, |c| c.click.hold_ms_max as f64, |c, v| c.click.hold_ms_max = v as u64, &mut syncers);
-    bind_spin(&ctl, &g, "Stop after clicks (0 = never)", (0.0, 1000.0, 1.0), 0, 1.0, |c| c.click.max_clicks as f64, |c, v| c.click.max_clicks = v as u32, &mut syncers);
+    bind_switch(
+        &ctl,
+        &g,
+        "Click automatically",
+        |c| c.click.enabled,
+        |c, v| c.click.enabled = v,
+        &mut syncers,
+    );
+    bind_combo(
+        &ctl,
+        &g,
+        "Button",
+        &["Left", "Right", "Middle"],
+        |c| match c.click.button {
+            Button::Left => 0,
+            Button::Right => 1,
+            Button::Middle => 2,
+        },
+        |c, v| {
+            c.click.button = match v {
+                0 => Button::Left,
+                1 => Button::Right,
+                _ => Button::Middle,
+            }
+        },
+    );
+    let spot_x = bind_spin(
+        &ctl,
+        &g,
+        "Spot X (%)",
+        (0.0, 100.0, 1.0),
+        1,
+        100.0,
+        |c| c.click.x as f64,
+        |c, v| c.click.x = v as f32,
+        &mut syncers,
+    );
+    let spot_y = bind_spin(
+        &ctl,
+        &g,
+        "Spot Y (%)",
+        (0.0, 100.0, 1.0),
+        1,
+        100.0,
+        |c| c.click.y as f64,
+        |c, v| c.click.y = v as f32,
+        &mut syncers,
+    );
+    bind_spin(
+        &ctl,
+        &g,
+        "Minimum wait (s)",
+        (0.2, 300.0, 0.5),
+        1,
+        1.0,
+        |c| c.click.min_interval_s,
+        |c, v| c.click.min_interval_s = v,
+        &mut syncers,
+    );
+    bind_spin(
+        &ctl,
+        &g,
+        "Maximum wait (s)",
+        (0.2, 300.0, 0.5),
+        1,
+        1.0,
+        |c| c.click.max_interval_s,
+        |c, v| c.click.max_interval_s = v,
+        &mut syncers,
+    );
+    bind_spin(
+        &ctl,
+        &g,
+        "Hold at least (ms)",
+        (10.0, 400.0, 5.0),
+        0,
+        1.0,
+        |c| c.click.hold_ms_min as f64,
+        |c, v| c.click.hold_ms_min = v as u64,
+        &mut syncers,
+    );
+    bind_spin(
+        &ctl,
+        &g,
+        "Hold at most (ms)",
+        (10.0, 400.0, 5.0),
+        0,
+        1.0,
+        |c| c.click.hold_ms_max as f64,
+        |c, v| c.click.hold_ms_max = v as u64,
+        &mut syncers,
+    );
+    bind_spin(
+        &ctl,
+        &g,
+        "Stop after clicks (0 = never)",
+        (0.0, 1000.0, 1.0),
+        0,
+        1.0,
+        |c| c.click.max_clicks as f64,
+        |c, v| c.click.max_clicks = v as u32,
+        &mut syncers,
+    );
     page.add(&g);
 
     // The simulation switch lives in the controller, not the config.
@@ -320,7 +497,12 @@ fn build_ui(app: &adw::Application) {
                     .iter()
                     .map(|c| (c.x as f64, c.y as f64, c.at.elapsed().as_secs_f64()))
                     .collect();
-                ((s.pos.0 as f64, s.pos.1 as f64), s.pressed, s.running, clicks)
+                (
+                    (s.pos.0 as f64, s.pos.1 as f64),
+                    s.pressed,
+                    s.running,
+                    clicks,
+                )
             };
 
             if enabled {
@@ -389,7 +571,9 @@ fn build_ui(app: &adw::Application) {
     let frame = gtk::AspectFrame::new(0.5, 0.5, 16.0 / 9.0, false);
     frame.set_child(Some(&area));
     right.append(&frame);
-    let hint = gtk::Label::new(Some("Click or drag inside the preview to choose where auto-click lands."));
+    let hint = gtk::Label::new(Some(
+        "Click or drag inside the preview to choose where auto-click lands.",
+    ));
     hint.add_css_class("dim-label");
     hint.add_css_class("caption");
     hint.set_xalign(0.0);
@@ -411,7 +595,9 @@ fn build_ui(app: &adw::Application) {
             b.set_label(&format!("🎯  {} clicks received", n.get()));
             b.add_css_class("success");
             let b2 = b.clone();
-            glib::timeout_add_local_once(Duration::from_millis(300), move || b2.remove_css_class("success"));
+            glib::timeout_add_local_once(Duration::from_millis(300), move || {
+                b2.remove_css_class("success")
+            });
         });
     }
     right.append(&pad);
@@ -428,7 +614,11 @@ fn build_ui(app: &adw::Application) {
     stats.set_xalign(0.0);
     right.append(&stats);
     if let Some(p) = &paths {
-        let l = gtk::Label::new(Some(&format!("Screenshots: {}\nRecordings: {}", p.screenshots.display(), p.recordings.display())));
+        let l = gtk::Label::new(Some(&format!(
+            "Screenshots: {}\nRecordings: {}",
+            p.screenshots.display(),
+            p.recordings.display()
+        )));
         l.add_css_class("dim-label");
         l.add_css_class("caption");
         l.set_xalign(0.0);
@@ -456,7 +646,10 @@ fn build_ui(app: &adw::Application) {
     start.add_css_class("suggested-action");
     let header = adw::HeaderBar::new();
     header.pack_start(&start);
-    header.set_title_widget(Some(&adw::WindowTitle::new("Poltergeist", "offline · local only")));
+    header.set_title_widget(Some(&adw::WindowTitle::new(
+        "Poltergeist",
+        "offline · local only",
+    )));
 
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
@@ -495,8 +688,15 @@ fn build_ui(app: &adw::Application) {
 
     // ---- one timer drives redraws, stats, button state and debounced saving
     {
-        let (ctl, area, start, stats, log, toasts, sim_row) =
-            (ctl.clone(), area.clone(), start.clone(), stats.clone(), log.clone(), toasts.clone(), sim_row.clone());
+        let (ctl, area, start, stats, log, toasts, sim_row) = (
+            ctl.clone(),
+            area.clone(),
+            start.clone(),
+            stats.clone(),
+            log.clone(),
+            toasts.clone(),
+            sim_row.clone(),
+        );
         glib::timeout_add_local(Duration::from_millis(33), move || {
             if let Some(msg) = ctl.reap() {
                 toasts.add_toast(adw::Toast::new(&msg));
@@ -519,11 +719,30 @@ fn build_ui(app: &adw::Application) {
             {
                 let s = ctl.shared.lock().unwrap_or_else(|e| e.into_inner());
                 let up = match s.started_at.filter(|_| s.running) {
-                    Some(t) => format!("running for {}s{}", t.elapsed().as_secs(), if ctl.simulate.get() { " (simulation)" } else { "" }),
+                    Some(t) => format!(
+                        "running for {}s{}",
+                        t.elapsed().as_secs(),
+                        if ctl.simulate.get() {
+                            " (simulation)"
+                        } else {
+                            ""
+                        }
+                    ),
                     None => "stopped".to_string(),
                 };
-                stats.set_text(&format!("Moves: {}   ·   Auto-clicks: {}   ·   {}", s.move_count, s.click_count, up));
-                log.set_text(&s.log.iter().rev().take(8).cloned().collect::<Vec<_>>().join("\n"));
+                stats.set_text(&format!(
+                    "Moves: {}   ·   Auto-clicks: {}   ·   {}",
+                    s.move_count, s.click_count, up
+                ));
+                log.set_text(
+                    &s.log
+                        .iter()
+                        .rev()
+                        .take(8)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                );
             }
             area.queue_draw();
             if let Some(t) = ctl.dirty_since.get() {
