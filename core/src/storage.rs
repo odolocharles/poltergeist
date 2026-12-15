@@ -2,6 +2,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -93,6 +94,21 @@ pub struct ExecutionRecord {
     pub started_at: String,
     pub finished_at: Option<String>,
     pub result_json: String,
+}
+
+/// Results from a storage cleanup preview or execution.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StorageCleanupReport {
+    /// Number of expired artifacts still attached to completed executions.
+    pub expired_artifacts: u64,
+    /// Number of artifact files that have no database reference.
+    pub orphaned_artifacts: u64,
+    /// Estimated physical bytes that can be reclaimed.
+    pub reclaimable_bytes: u64,
+    /// Number of artifact files actually removed.
+    pub removed_artifacts: u64,
+    /// True when this report was generated without changing data.
+    pub dry_run: bool,
 }
 
 impl Store {
@@ -1106,6 +1122,122 @@ impl Store {
         }
 
         outcome
+    }
+
+    /// Return compressed artifact storage usage.
+    ///
+    /// This includes all .pga files in the artifact directory, including
+    /// orphaned files that can be discovered by cleanup.
+    pub fn storage_usage(&self) -> Result<crate::StorageUsage> {
+        self.artifacts.usage()
+    }
+
+    /// Preview or perform explicit artifact cleanup.
+    ///
+    /// A retention period of zero disables age-based cleanup but still
+    /// identifies orphaned files. Expired payloads are detached from their
+    /// execution records, while the execution-history rows are preserved.
+    /// Dry-run performs no writes or deletions.
+    pub fn cleanup_artifacts(
+        &self,
+        retention_days: u32,
+        dry_run: bool,
+    ) -> Result<StorageCleanupReport> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        let expired: Vec<(String, String, u64)> = if retention_days == 0 {
+            Vec::new()
+        } else {
+            let mut statement = connection.prepare(
+                "SELECT a.execution_id, a.artifact_id, a.compressed_size
+                 FROM execution_artifacts a
+                 INNER JOIN execution_history e ON e.id = a.execution_id
+                 WHERE e.finished_at IS NOT NULL
+                   AND julianday(a.created_at) <
+                       julianday('now', '-' || ?1 || ' days')
+                 ORDER BY a.created_at, a.execution_id",
+            )?;
+
+            let rows = statement.query_map([i64::from(retention_days)], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, u64>(2)?,
+                ))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        let referenced: HashSet<String> = {
+            let mut statement =
+                connection.prepare("SELECT artifact_id FROM execution_artifacts")?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<HashSet<_>>>()?
+        };
+
+        let mut report = StorageCleanupReport {
+            expired_artifacts: expired.len() as u64,
+            dry_run,
+            ..StorageCleanupReport::default()
+        };
+
+        let mut expired_ids = HashSet::new();
+        for (_, artifact_id, compressed_size) in &expired {
+            expired_ids.insert(artifact_id.clone());
+            report.reclaimable_bytes = report.reclaimable_bytes.saturating_add(*compressed_size);
+        }
+
+        let mut orphan_ids = Vec::new();
+        for artifact_id in self.artifacts.list_ids()? {
+            if !referenced.contains(&artifact_id) {
+                if let Some(size) = self.artifacts.file_size(&artifact_id)? {
+                    orphan_ids.push(artifact_id);
+                    report.reclaimable_bytes = report.reclaimable_bytes.saturating_add(size);
+                }
+            }
+        }
+
+        report.orphaned_artifacts = orphan_ids.len() as u64;
+
+        if dry_run {
+            return Ok(report);
+        }
+
+        // First detach expired payloads transactionally. If the process
+        // stops after commit, leftover files are harmless orphans.
+        if !expired.is_empty() {
+            let mut connection = connection;
+            let tx = connection.transaction()?;
+
+            for (execution_id, artifact_id, _) in &expired {
+                tx.execute(
+                    "UPDATE execution_history
+                     SET result_json = '{\"_artifact_expired\":true}'
+                     WHERE id = ?1",
+                    [execution_id],
+                )?;
+
+                tx.execute(
+                    "DELETE FROM execution_artifacts
+                     WHERE execution_id = ?1 AND artifact_id = ?2",
+                    params![execution_id, artifact_id],
+                )?;
+            }
+
+            tx.commit()?;
+        }
+
+        // Delete files only after database references have been removed.
+        for artifact_id in expired_ids.into_iter().chain(orphan_ids.into_iter()) {
+            if self.artifacts.delete(&artifact_id)? {
+                report.removed_artifacts += 1;
+            }
+        }
+
+        Ok(report)
     }
 
     pub fn workflow_count(&self) -> Result<u64> {

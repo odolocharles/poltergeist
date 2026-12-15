@@ -638,3 +638,106 @@ fn version_one_database_migrates_without_losing_execution_records() {
     let _ = std::fs::remove_file(path.with_extension("sqlite3-shm"));
     let _ = std::fs::remove_dir_all(artifact_path);
 }
+
+#[test]
+fn storage_cleanup_dry_run_does_not_delete_artifacts_or_change_history() {
+    let store = Store::in_memory().unwrap();
+    store.create_workflow(&workflow()).unwrap();
+
+    let mut record = sample_execution_record();
+    record.id = "old-execution".into();
+    store.create_execution_record(&record).unwrap();
+
+    let result = format!(r#"{{"payload":"{}"}}"#, "z".repeat(12_000));
+    assert!(store
+        .finish_execution("old-execution", "success", "2000-01-01T00:00:00Z", &result)
+        .unwrap());
+
+    let preview = store.cleanup_artifacts(30, true).unwrap();
+
+    assert_eq!(preview.expired_artifacts, 1);
+    assert_eq!(preview.removed_artifacts, 0);
+    assert!(preview.reclaimable_bytes > 0);
+
+    let loaded = store
+        .get_execution_record("old-execution")
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded.result_json, result);
+    assert_eq!(store.storage_usage().unwrap().artifact_count, 1);
+}
+
+#[test]
+fn storage_cleanup_expires_payload_but_preserves_execution_history() {
+    let store = Store::in_memory().unwrap();
+    store.create_workflow(&workflow()).unwrap();
+
+    let mut record = sample_execution_record();
+    record.id = "old-execution".into();
+    store.create_execution_record(&record).unwrap();
+
+    let result = format!(r#"{{"payload":"{}"}}"#, "y".repeat(12_000));
+    assert!(store
+        .finish_execution("old-execution", "success", "2000-01-01T00:00:00Z", &result)
+        .unwrap());
+
+    let cleaned = store.cleanup_artifacts(30, false).unwrap();
+
+    assert_eq!(cleaned.expired_artifacts, 1);
+    assert_eq!(cleaned.removed_artifacts, 1);
+    assert_eq!(store.storage_usage().unwrap().artifact_count, 0);
+
+    let history = store
+        .get_execution_record("old-execution")
+        .unwrap()
+        .unwrap();
+    assert_eq!(history.status, "success");
+    assert_eq!(history.result_json, r#"{"_artifact_expired":true}"#);
+}
+
+#[test]
+fn storage_cleanup_removes_orphaned_artifact_files() {
+    let store = Store::in_memory().unwrap();
+
+    // An artifact with no execution_artifacts database reference is an orphan.
+    let root = std::env::temp_dir().join(format!(
+        "poltergeist-memory-artifacts-{}-0",
+        std::process::id()
+    ));
+
+    // Use the public in-memory store inventory for the report. The artifact
+    // directory is isolated per store; create a separate persistent store
+    // below so its artifact directory is known and stable.
+    drop(store);
+
+    let db_path = std::env::temp_dir().join(format!(
+        "poltergeist-orphan-cleanup-{}.sqlite3",
+        std::process::id()
+    ));
+    let artifact_root = db_path.with_extension("artifacts");
+    let _ = std::fs::remove_file(&db_path);
+    let _ = std::fs::remove_dir_all(&artifact_root);
+
+    {
+        let persistent = Store::open(&db_path).unwrap();
+        let artifacts = poltergeist_core::ArtifactStore::new(&artifact_root).unwrap();
+        artifacts
+            .write("unreferenced-file", b"orphan data")
+            .unwrap();
+
+        let preview = persistent.cleanup_artifacts(0, true).unwrap();
+        assert_eq!(preview.orphaned_artifacts, 1);
+        assert_eq!(preview.removed_artifacts, 0);
+
+        let cleaned = persistent.cleanup_artifacts(0, false).unwrap();
+        assert_eq!(cleaned.orphaned_artifacts, 1);
+        assert_eq!(cleaned.removed_artifacts, 1);
+        assert_eq!(persistent.storage_usage().unwrap().artifact_count, 0);
+    }
+
+    let _ = std::fs::remove_file(&db_path);
+    let _ = std::fs::remove_file(db_path.with_extension("sqlite3-wal"));
+    let _ = std::fs::remove_file(db_path.with_extension("sqlite3-shm"));
+    let _ = std::fs::remove_dir_all(artifact_root);
+    let _ = std::fs::remove_dir_all(root);
+}

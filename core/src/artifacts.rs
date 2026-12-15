@@ -182,6 +182,46 @@ impl ArtifactStore {
         Ok(usage)
     }
 
+    /// List artifact IDs present in the artifact directory.
+    /// Only regular .pga files with safe IDs are returned.
+    pub fn list_ids(&self) -> Result<Vec<String>> {
+        let mut ids = Vec::new();
+
+        for entry in fs::read_dir(&self.root)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+
+            let path = entry.path();
+            if path.extension().and_then(|value| value.to_str()) != Some("pga") {
+                continue;
+            }
+
+            if let Some(id) = path.file_stem().and_then(|value| value.to_str()) {
+                if validate_id(id).is_ok() {
+                    ids.push(id.to_owned());
+                }
+            }
+        }
+
+        ids.sort();
+        Ok(ids)
+    }
+
+    /// Return the physical size of an artifact file.
+    pub fn file_size(&self, id: &str) -> Result<Option<u64>> {
+        validate_id(id)?;
+        let path = self.artifact_path(id);
+
+        match fs::metadata(path) {
+            Ok(metadata) if metadata.is_file() => Ok(Some(metadata.len())),
+            Ok(_) => Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     fn artifact_path(&self, id: &str) -> PathBuf {
         self.root.join(format!("{id}.pga"))
     }
