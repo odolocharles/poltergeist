@@ -71,6 +71,12 @@ impl ActionExecutor {
         Ok(())
     }
 
+    /// Send raw horizontal and vertical wheel steps to the native backend.
+    pub fn scroll(&mut self, horizontal: i32, vertical: i32) -> Result<()> {
+        self.check_active()?;
+        self.input.scroll(horizontal, vertical)
+    }
+
     /// Execute one configured scroll action.
     ///
     /// In wheel mode, the requested direction is multiplied by the configured
