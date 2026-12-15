@@ -1,6 +1,6 @@
 use crate::{
-    state::ClickEvent, Config, InputBackend, Mode, MovementStyle, PowerBackend, Result,
-    SharedConfig, SharedState,
+    state::ClickEvent, ActionExecutor, Config, InputBackend, Mode, MovementStyle, PowerBackend,
+    Result, SharedConfig, SharedState,
 };
 use rand::{rngs::ThreadRng, Rng};
 use std::{
@@ -16,7 +16,7 @@ const STEP_MS: u64 = 8;
 
 pub struct Engine {
     cfg: SharedConfig,
-    input: Box<dyn InputBackend + Send>,
+    actions: ActionExecutor,
     power: Box<dyn PowerBackend + Send>,
     stop: Arc<AtomicBool>,
     state: SharedState,
@@ -24,7 +24,6 @@ pub struct Engine {
     awake: bool,
     awake_retry_at: Instant,
     awake_error_logged: bool,
-    pressed_button: Option<crate::Button>,
     pos: (f32, f32),
     angle: f32,
     clicks_done: u32,
@@ -40,7 +39,7 @@ impl Engine {
     ) -> Self {
         Self {
             cfg,
-            input,
+            actions: ActionExecutor::new(input, stop.clone()),
             power,
             stop,
             state,
@@ -48,7 +47,6 @@ impl Engine {
             awake: false,
             awake_retry_at: Instant::now(),
             awake_error_logged: false,
-            pressed_button: None,
             pos: (0.5, 0.5),
             angle: 0.0,
             clicks_done: 0,
@@ -72,8 +70,13 @@ impl Engine {
         self.log("engine started");
         let result = self.run_loop();
 
-        // Make a final best-effort release if an earlier operation failed.
-        self.release_pressed();
+        // Release every tracked key and button before shutting down.
+        let cleanup = self.actions.finish();
+        if let Err(error) = &cleanup {
+            self.log(&format!("input cleanup failed during shutdown: {error}"));
+        } else {
+            self.lock().pressed = false;
+        }
 
         if self.awake {
             match self.power.release() {
@@ -93,7 +96,15 @@ impl Engine {
             state.running = false;
         }
         self.log("engine stopped");
-        result
+
+        match (result, cleanup) {
+            (Err(primary), Err(cleanup_error)) => Err(crate::Error::Backend(format!(
+                "{primary}; input cleanup also failed: {cleanup_error}"
+            ))),
+            (Err(primary), Ok(())) => Err(primary),
+            (Ok(()), Err(cleanup_error)) => Err(cleanup_error),
+            (Ok(()), Ok(())) => Ok(()),
+        }
     }
 
     fn snapshot_cfg(&self) -> Config {
@@ -130,7 +141,7 @@ impl Engine {
             let clicks = cfg.click.enabled;
 
             if (moves || clicks) && !positioned {
-                self.input.move_to(0.5, 0.5)?;
+                self.actions.move_cursor_to(0.5, 0.5)?;
                 self.set_pos((0.5, 0.5));
                 positioned = true;
             }
@@ -244,7 +255,7 @@ impl Engine {
         }
         self.lock().move_count += 1;
         if !self.stopped() && rng.gen_bool(cfg.idle_key_chance) {
-            self.input.tap_idle_key()?;
+            self.actions.tap_idle_key()?;
         }
         Ok(!self.stopped())
     }
@@ -270,17 +281,15 @@ impl Engine {
             return Ok(false);
         }
 
-        self.input.press(c.button)?;
-        self.pressed_button = Some(c.button);
+        self.actions.press_button(c.button)?;
         self.lock().pressed = true;
 
         // Stop interrupts the hold, but a successful press is always released.
         let completed = self.wait_interruptible(Duration::from_millis(
             rng.gen_range(c.hold_ms_min..=c.hold_ms_max),
         ));
-        let released = self.input.release(c.button);
+        let released = self.actions.release_button(c.button);
         if released.is_ok() {
-            self.pressed_button = None;
             self.lock().pressed = false;
         }
 
@@ -335,7 +344,7 @@ impl Engine {
                 (from.0 + dx * e + nx * arc).clamp(0.0, 1.0),
                 (from.1 + dy * e + ny * arc).clamp(0.0, 1.0),
             );
-            self.input.move_to(p.0, p.1)?;
+            self.actions.move_cursor_to(p.0, p.1)?;
             self.set_pos(p);
             if !self.wait_interruptible(Duration::from_millis(STEP_MS)) {
                 return Ok(false);
@@ -348,7 +357,7 @@ impl Engine {
         }
 
         // Land exactly on the target.
-        self.input.move_to(to.0, to.1)?;
+        self.actions.move_cursor_to(to.0, to.1)?;
         self.set_pos(to);
         Ok(!self.stopped())
     }
@@ -365,21 +374,6 @@ impl Engine {
                 return !self.stopped();
             }
             thread::sleep((deadline - now).min(Duration::from_millis(5)));
-        }
-    }
-
-    /// Release a button left held by an interrupted or failed click.
-    fn release_pressed(&mut self) {
-        if let Some(button) = self.pressed_button {
-            match self.input.release(button) {
-                Ok(()) => {
-                    self.pressed_button = None;
-                    self.lock().pressed = false;
-                }
-                Err(e) => {
-                    self.log(&format!("emergency button release failed: {e}"));
-                }
-            }
         }
     }
 }

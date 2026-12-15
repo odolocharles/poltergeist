@@ -84,12 +84,15 @@ impl ActionExecutor {
             return Ok(());
         }
 
+        // Track before sending: a backend may partially deliver an event
+        // even when it reports an error.
+        self.held.push(item);
+
         if let Err(error) = self.input.press(button) {
-            let cleanup = self.input.release(button);
+            let cleanup = self.release_held(item);
             return Err(combine_errors(error, cleanup.err()));
         }
 
-        self.held.push(item);
         Ok(())
     }
 
@@ -111,12 +114,14 @@ impl ActionExecutor {
             return Ok(());
         }
 
+        // Track before sending for the same partial-delivery safety.
+        self.held.push(item);
+
         if let Err(error) = self.input.key_down(key) {
-            let cleanup = self.input.key_up(key);
+            let cleanup = self.release_held(item);
             return Err(combine_errors(error, cleanup.err()));
         }
 
-        self.held.push(item);
         Ok(())
     }
 
@@ -125,8 +130,13 @@ impl ActionExecutor {
     }
 
     pub fn tap_key(&mut self, key: Key) -> Result<()> {
-        self.check_active()?;
-        self.input.tap_key(key)
+        self.key_down(key)?;
+        self.key_up(key)
+    }
+
+    /// Send the backend's harmless idle-key operation through this executor.
+    pub fn tap_idle_key(&mut self) -> Result<()> {
+        self.tap_key(Key::Shift)
     }
 
     /// Press modifiers in order, tap the main key, then release modifiers
