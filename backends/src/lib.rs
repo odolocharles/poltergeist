@@ -3,6 +3,16 @@
 
 pub mod dry_run;
 
+pub mod capture;
+pub use capture::start_display_capture;
+#[cfg(target_os = "linux")]
+pub use capture::start_window_capture;
+
+pub mod video;
+pub mod video_recorder;
+pub use video::{VideoCapture, VideoError, VideoFrame, VideoPixelFormat};
+pub use video_recorder::{RecordingStats, RecordingStatus, VideoFrameSink, VideoRecorder};
+
 #[cfg(target_os = "linux")]
 pub mod accessibility;
 #[cfg(target_os = "linux")]
@@ -11,10 +21,18 @@ pub mod activity;
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(target_os = "macos")]
+pub mod macos_screen_capture;
+#[cfg(target_os = "macos")]
+pub use macos_screen_capture::MacScreenCapture;
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub mod unsupported;
 #[cfg(windows)]
 pub mod windows;
+#[cfg(windows)]
+pub mod windows_screen_capture;
+#[cfg(windows)]
+pub use windows_screen_capture::WindowsScreenCapture;
 
 #[cfg(target_os = "linux")]
 pub use accessibility::{
@@ -46,3 +64,9 @@ pub use recorder::{MouseRecorder, RecordedMouseEvent};
 
 #[cfg(target_os = "linux")]
 pub mod screen_capture;
+
+pub mod mp4_recording;
+pub use mp4_recording::Mp4FileSink;
+
+pub mod video_session;
+pub use video_session::VideoRecordingSession;

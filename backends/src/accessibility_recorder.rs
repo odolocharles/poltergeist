@@ -13,7 +13,6 @@ use std::{
         Arc,
     },
     thread::{self, JoinHandle},
-    time::Duration,
 };
 
 /// An observed accessibility state change.
@@ -62,13 +61,10 @@ impl AccessibilityRecorder {
                     let mut events = connection.event_stream();
 
                     while !worker_stop.load(Ordering::Relaxed) {
-                        let next = futures_lite::future::or(async { events.next().await }, async {
-                            std::thread::sleep(Duration::from_millis(200));
-                            None
-                        })
-                        .await;
-
-                        let Some(Ok(event)) = next else {
+                        let Some(Ok(event)) = events.next().await else {
+                            if worker_stop.load(Ordering::Relaxed) {
+                                break;
+                            }
                             continue;
                         };
 
@@ -86,7 +82,8 @@ impl AccessibilityRecorder {
                         if !matches!(
                             state_event.state,
                             State::Pressed | State::Focused | State::Selected
-                        ) {
+                        ) || (state_event.state == State::Pressed && !state_event.enabled)
+                        {
                             continue;
                         }
 

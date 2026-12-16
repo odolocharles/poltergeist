@@ -2,7 +2,7 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use poltergeist_backends::{
     dry_run::{DryRunInput, DryRunPower},
-    NativeInput, NativePower,
+    NativeInput, NativePower, VideoCapture,
 };
 #[cfg(target_os = "linux")]
 use poltergeist_backends::{
@@ -1815,141 +1815,6 @@ fn build_ui(app: &adw::Application, start_minimized: bool) {
     workflows_hint.add_css_class("dim-label");
     workflows_page.append(&workflows_hint);
 
-    // Live semantic accessibility recorder.
-    let accessibility_panel = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    accessibility_panel.set_margin_top(8);
-    accessibility_panel.set_margin_bottom(8);
-
-    let accessibility_title = gtk::Label::new(Some("Live accessibility events"));
-    accessibility_title.set_xalign(0.0);
-    accessibility_title.add_css_class("heading");
-    accessibility_panel.append(&accessibility_title);
-
-    let accessibility_hint = gtk::Label::new(Some(
-        "Captures accessible controls and their state changes. It does not click controls or record typed text.",
-    ));
-    accessibility_hint.set_xalign(0.0);
-    accessibility_hint.set_wrap(true);
-    accessibility_panel.append(&accessibility_hint);
-
-    let accessibility_controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let accessibility_start = gtk::Button::with_label("Start accessibility recording");
-    let accessibility_stop = gtk::Button::with_label("Stop");
-    accessibility_stop.set_sensitive(false);
-    accessibility_controls.append(&accessibility_start);
-    accessibility_controls.append(&accessibility_stop);
-    accessibility_panel.append(&accessibility_controls);
-
-    let accessibility_status = gtk::Label::new(Some("Accessibility recording is stopped."));
-    accessibility_status.set_xalign(0.0);
-    accessibility_panel.append(&accessibility_status);
-
-    let accessibility_log = gtk::Label::new(Some("No accessibility events captured yet."));
-    accessibility_log.set_xalign(0.0);
-    accessibility_log.set_yalign(0.0);
-    accessibility_log.set_wrap(true);
-    accessibility_log.set_selectable(true);
-
-    let accessibility_scroll = gtk::ScrolledWindow::new();
-    accessibility_scroll.set_min_content_height(150);
-    accessibility_scroll.set_max_content_height(240);
-    accessibility_scroll.set_child(Some(&accessibility_log));
-    accessibility_panel.append(&accessibility_scroll);
-
-    let accessibility_recorder = Rc::new(RefCell::new(None::<AccessibilityRecorder>));
-
-    let (accessibility_tx, accessibility_rx) =
-        std::sync::mpsc::channel::<RecordedAccessibilityEvent>();
-
-    {
-        let recorder = Rc::clone(&accessibility_recorder);
-        let start = accessibility_start.clone();
-        let stop = accessibility_stop.clone();
-        let status = accessibility_status.clone();
-        let tx = accessibility_tx.clone();
-
-        accessibility_start.connect_clicked(move |_| {
-            if recorder.borrow().is_some() {
-                return;
-            }
-
-            let sender = tx.clone();
-            match AccessibilityRecorder::start(move |event| {
-                let _ = sender.send(event);
-            }) {
-                Ok(instance) => {
-                    *recorder.borrow_mut() = Some(instance);
-                    start.set_sensitive(false);
-                    stop.set_sensitive(true);
-                    status.set_text("Listening for accessibility events…");
-                }
-                Err(error) => {
-                    status.set_text(&format!("Could not start: {error}"));
-                }
-            }
-        });
-    }
-
-    {
-        let recorder = Rc::clone(&accessibility_recorder);
-        let start = accessibility_start.clone();
-        let stop = accessibility_stop.clone();
-        let status = accessibility_status.clone();
-
-        accessibility_stop.connect_clicked(move |_| {
-            recorder.borrow_mut().take();
-            start.set_sensitive(true);
-            stop.set_sensitive(false);
-            status.set_text("Accessibility recording stopped.");
-        });
-    }
-
-    {
-        let log = accessibility_log.clone();
-        let lines = Rc::new(RefCell::new(Vec::<String>::new()));
-
-        glib::timeout_add_local(Duration::from_millis(100), move || {
-            let mut changed = false;
-
-            while let Ok(event) = accessibility_rx.try_recv() {
-                let bounds = event
-                    .bounds
-                    .map(|(x, y, width, height)| format!(" at [{x}, {y}, {width}x{height}]"))
-                    .unwrap_or_default();
-
-                let line = format!(
-                    "{} {} — {} ({}){}",
-                    if event.enabled { "+" } else { "-" },
-                    event.state,
-                    if event.name.is_empty() {
-                        "<unnamed control>"
-                    } else {
-                        &event.name
-                    },
-                    event.role,
-                    bounds,
-                );
-
-                let mut entries = lines.borrow_mut();
-                entries.push(line);
-                if entries.len() > 80 {
-                    let excess = entries.len() - 80;
-                    entries.drain(0..excess);
-                }
-                changed = true;
-            }
-
-            if changed {
-                let entries = lines.borrow();
-                log.set_text(&entries.join("\n"));
-            }
-
-            glib::ControlFlow::Continue
-        });
-    }
-
-    workflows_page.append(&accessibility_panel);
-
     let workflow_selector = gtk::ComboBoxText::new();
     workflow_selector.set_hexpand(true);
 
@@ -1959,6 +1824,17 @@ fn build_ui(app: &adw::Application, start_minimized: bool) {
         #[derive(Clone)]
         enum TrainingEvent {
             Mouse(RecordedMouseEvent, Instant),
+            VirtualMove {
+                x: f32,
+                y: f32,
+                observed_at: Instant,
+            },
+            VirtualClick {
+                button: String,
+                x: f32,
+                y: f32,
+                observed_at: Instant,
+            },
             Accessibility(RecordedAccessibilityEvent, Instant),
         }
 
@@ -1969,35 +1845,32 @@ fn build_ui(app: &adw::Application, start_minimized: bool) {
         recorder_panel.append(&recorder_title);
 
         let recorder_hint = gtk::Label::new(Some(
-            "Record mouse movement, clicks, scrolling and keyboard presses in order. \
-             Accessibility controls are shown separately. Individual key presses are recorded, \
-             so do not type passwords or sensitive information while recording.",
+            "Open your application, watch it here, then record the actions you perform. \
+             Avoid entering passwords or other sensitive information while recording.",
         ));
         recorder_hint.set_xalign(0.0);
         recorder_hint.set_wrap(true);
         recorder_hint.add_css_class("dim-label");
         recorder_panel.append(&recorder_hint);
 
-        let recorder_start = gtk::Button::with_label("Start recording");
-        recorder_start.add_css_class("suggested-action");
+        let preview_start = gtk::Button::with_label("Open app & preview");
+        preview_start.add_css_class("suggested-action");
 
-        let recorder_stop = gtk::Button::with_label("Stop recording");
+        let recorder_start = gtk::Button::with_label("Record");
+        let recorder_pause = gtk::Button::with_label("Pause");
+        recorder_pause.set_sensitive(false);
+        let recorder_stop = gtk::Button::with_label("Stop");
         recorder_stop.set_sensitive(false);
 
+        // One Stop button ends both recording and preview.
+        let preview_stop = recorder_stop.clone();
+
         let recorder_controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        recorder_controls.append(&preview_start);
         recorder_controls.append(&recorder_start);
+        recorder_controls.append(&recorder_pause);
         recorder_controls.append(&recorder_stop);
         recorder_panel.append(&recorder_controls);
-
-        // Live desktop preview. Capture is independent of input recording.
-        let preview_controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let preview_start = gtk::Button::with_label("Start screen preview");
-        preview_start.add_css_class("suggested-action");
-        let preview_stop = gtk::Button::with_label("Stop preview");
-        preview_stop.set_sensitive(false);
-        preview_controls.append(&preview_start);
-        preview_controls.append(&preview_stop);
-        recorder_panel.append(&preview_controls);
 
         let preview_status = gtk::Label::new(Some(
             "Screen preview stopped. Starting it will request screen-sharing permission.",
@@ -2006,14 +1879,92 @@ fn build_ui(app: &adw::Application, start_minimized: bool) {
         preview_status.set_wrap(true);
         recorder_panel.append(&preview_status);
 
+        // The preview expands with the window. The overlay keeps the training
+        // cursor separate from the captured image and recorded video.
         let preview_picture = gtk::Picture::new();
+        preview_picture.set_size_request(800, 500);
         preview_picture.set_can_shrink(true);
-        preview_picture.set_size_request(640, 360);
         preview_picture.set_hexpand(true);
+        preview_picture.set_vexpand(true);
+        preview_picture.set_keep_aspect_ratio(true);
 
-        let preview_frame = gtk::Frame::new(Some("Live desktop"));
-        preview_frame.set_child(Some(&preview_picture));
+        let cursor_x = Rc::new(Cell::new(0.0f64));
+        let cursor_y = Rc::new(Cell::new(0.0f64));
+        let cursor_visible = Rc::new(Cell::new(false));
+        let cursor_has_position = Rc::new(Cell::new(false));
+        let cursor_screen_x = Rc::new(Cell::new(0i32));
+        let cursor_screen_y = Rc::new(Cell::new(0i32));
+        let cursor_frame_width = Rc::new(Cell::new(1920i32));
+        let cursor_frame_height = Rc::new(Cell::new(1080i32));
+
+        let preview_overlay = gtk::Overlay::new();
+        preview_overlay.set_size_request(800, 500);
+        preview_overlay.set_hexpand(true);
+        preview_overlay.set_child(Some(&preview_picture));
+
+        let cursor_layer = gtk::DrawingArea::new();
+        cursor_layer.set_hexpand(true);
+        cursor_layer.set_vexpand(true);
+        cursor_layer.set_can_target(true);
+
+        {
+            let x = cursor_x.clone();
+            let y = cursor_y.clone();
+            let visible = cursor_visible.clone();
+
+            cursor_layer.set_draw_func(move |_, cr, _, _| {
+                if !visible.get() {
+                    return;
+                }
+
+                let x = x.get();
+                let y = y.get();
+
+                // High-contrast cursor marker with a dark outline.
+                cr.set_line_width(4.0);
+                cr.set_source_rgba(0.0, 0.0, 0.0, 0.95);
+                cr.arc(x, y, 10.0, 0.0, std::f64::consts::TAU);
+                let _ = cr.stroke();
+
+                cr.set_line_width(2.5);
+                cr.set_source_rgba(1.0, 0.82, 0.12, 1.0);
+                cr.arc(x, y, 10.0, 0.0, std::f64::consts::TAU);
+                let _ = cr.stroke();
+
+                cr.move_to(x, y - 17.0);
+                cr.line_to(x + 5.0, y - 5.0);
+                cr.line_to(x + 17.0, y);
+                cr.line_to(x + 5.0, y + 5.0);
+                cr.line_to(x, y + 17.0);
+                cr.line_to(x - 5.0, y + 5.0);
+                cr.line_to(x - 17.0, y);
+                cr.line_to(x - 5.0, y - 5.0);
+                cr.close_path();
+
+                cr.set_source_rgba(0.0, 0.0, 0.0, 0.95);
+                cr.set_line_width(3.0);
+                let _ = cr.stroke_preserve();
+
+                cr.set_source_rgba(1.0, 0.82, 0.12, 0.95);
+                let _ = cr.fill();
+            });
+        }
+
+        preview_overlay.add_overlay(&cursor_layer);
+
+        let preview_frame = gtk::Frame::new(Some("Live desktop · virtual training cursor"));
+        preview_frame.set_size_request(820, 530);
+        preview_frame.set_hexpand(true);
+        preview_frame.set_child(Some(&preview_overlay));
         recorder_panel.append(&preview_frame);
+
+        let cursor_hint = gtk::Label::new(Some(
+            "Move inside the preview to position the virtual cursor. Click to record training actions; the real desktop is not clicked.",
+        ));
+        cursor_hint.set_xalign(0.0);
+        cursor_hint.set_wrap(true);
+        cursor_hint.add_css_class("dim-label");
+        recorder_panel.append(&cursor_hint);
 
         let save_recording_button = gtk::Button::with_label("Save recording to selected workflow");
         save_recording_button.set_sensitive(false);
@@ -2043,9 +1994,43 @@ fn build_ui(app: &adw::Application, start_minimized: bool) {
         let active_mouse: Rc<RefCell<Option<MouseRecorder>>> = Rc::new(RefCell::new(None));
         let active_accessibility: Rc<RefCell<Option<AccessibilityRecorder>>> =
             Rc::new(RefCell::new(None));
-        let active_capture: Rc<
-            RefCell<Option<poltergeist_backends::screen_capture::ScreenCapture>>,
-        > = Rc::new(RefCell::new(None));
+        let active_capture: Rc<RefCell<Option<Box<dyn VideoCapture>>>> =
+            Rc::new(RefCell::new(None));
+        let active_video_session: Rc<RefCell<Option<poltergeist_backends::VideoRecordingSession>>> =
+            Rc::new(RefCell::new(None));
+        let active_video_path: Rc<RefCell<Option<std::path::PathBuf>>> =
+            Rc::new(RefCell::new(None));
+        let recording_paused = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        {
+            let session = active_video_session.clone();
+            let events_paused = recording_paused.clone();
+            let pause_button = recorder_pause.clone();
+            let status = preview_status.clone();
+
+            recorder_pause.connect_clicked(move |_| {
+                let session_ref = session.borrow();
+                let Some(instance) = session_ref.as_ref() else {
+                    return;
+                };
+
+                match instance.status() {
+                    "recording" => {
+                        instance.pause();
+                        events_paused.store(true, std::sync::atomic::Ordering::Release);
+                        pause_button.set_label("Resume");
+                        status.set_text("Recording paused.");
+                    }
+                    "paused" => {
+                        instance.resume();
+                        events_paused.store(false, std::sync::atomic::Ordering::Release);
+                        pause_button.set_label("Pause");
+                        status.set_text("Recording resumed.");
+                    }
+                    _ => {}
+                }
+            });
+        }
 
         {
             let capture = active_capture.clone();
@@ -2198,8 +2183,18 @@ fn build_ui(app: &adw::Application, start_minimized: bool) {
                         status.set_text("Requesting desktop screen-sharing permission...");
                         start.set_sensitive(false);
 
-                        *capture.borrow_mut() =
-                            Some(poltergeist_backends::screen_capture::ScreenCapture::start());
+                        match poltergeist_backends::start_display_capture() {
+                            Ok(instance) => {
+                                *capture.borrow_mut() = Some(instance);
+                            }
+                            Err(error) => {
+                                start.set_sensitive(true);
+                                toast.add_toast(adw::Toast::new(&format!(
+                                    "Could not start screen capture: {error}"
+                                )));
+                                return;
+                            }
+                        }
 
                         stop.set_sensitive(true);
                         toast.add_toast(adw::Toast::new(
@@ -2338,11 +2333,20 @@ fn build_ui(app: &adw::Application, start_minimized: bool) {
                         ));
                         start.set_sensitive(false);
 
-                        *capture.borrow_mut() =
-                            Some(
-                                poltergeist_backends::screen_capture::ScreenCapture
-                                    ::start_window(window.id.clone()),
-                            );
+                        match poltergeist_backends::start_window_capture(
+                            window.id.clone(),
+                        ) {
+                            Ok(instance) => {
+                                *capture.borrow_mut() = Some(instance);
+                            }
+                            Err(error) => {
+                                start.set_sensitive(true);
+                                toast.add_toast(adw::Toast::new(&format!(
+                                    "Could not capture selected window: {error}"
+                                )));
+                                return;
+                            }
+                        }
 
                         stop.set_sensitive(true);
                         window_dialog.close();
@@ -2361,18 +2365,49 @@ fn build_ui(app: &adw::Application, start_minimized: bool) {
 
         {
             let capture = active_capture.clone();
+            let session = active_video_session.clone();
+            let video_path = active_video_path.clone();
             let start = preview_start.clone();
             let stop = preview_stop.clone();
             let status = preview_status.clone();
             let picture = preview_picture.clone();
+            let toast = toasts.clone();
 
             preview_stop.connect_clicked(move |_| {
+                let mut final_status = "Screen preview stopped.".to_string();
+
+                if let Some(mut instance) = session.borrow_mut().take() {
+                    let path = video_path.borrow_mut().take();
+
+                    match instance.stop() {
+                        Ok(stats) => {
+                            if let Some(path) = path {
+                                final_status = format!("Recording saved: {}", path.display());
+
+                                let message = format!(
+                                    "Saved {} · {} frames · {} dropped",
+                                    path.display(),
+                                    stats.frames_written,
+                                    stats.frames_dropped,
+                                );
+
+                                toast.add_toast(adw::Toast::new(&message));
+                                eprintln!("Poltergeist: {message}");
+                            }
+                        }
+                        Err(error) => {
+                            final_status = format!("Video finalization failed: {error}");
+                            toast.add_toast(adw::Toast::new(&final_status));
+                        }
+                    }
+                }
+
                 if let Some(mut instance) = capture.borrow_mut().take() {
                     instance.stop();
                 }
 
                 picture.set_paintable(gtk::gdk::Paintable::NONE);
-                status.set_text("Screen preview stopped.");
+                status.set_text(&final_status);
                 start.set_sensitive(true);
                 stop.set_sensitive(false);
             });
@@ -2380,43 +2415,122 @@ fn build_ui(app: &adw::Application, start_minimized: bool) {
 
         {
             let capture = active_capture.clone();
+            let session = active_video_session.clone();
             let picture = preview_picture.clone();
             let status = preview_status.clone();
             let start = preview_start.clone();
             let stop = preview_stop.clone();
+            let pause_button = recorder_pause.clone();
+            let mouse = active_mouse.clone();
+            let accessibility = active_accessibility.clone();
+            let video_path = active_video_path.clone();
+            let recorder_start = recorder_start.clone();
+            let recorder_stop = recorder_stop.clone();
+            let recorder_status = recorder_status.clone();
+            let recorder_log = recorder_log.clone();
+            let save_button = save_recording_button.clone();
+            let toast = toasts.clone();
+            let events_paused = recording_paused.clone();
+            let cursor_layer = cursor_layer.clone();
+            let cursor_frame_width = cursor_frame_width.clone();
+            let cursor_frame_height = cursor_frame_height.clone();
 
             glib::timeout_add_local(Duration::from_millis(33), move || {
-                let mut capture_ref = capture.borrow_mut();
-                let Some(instance) = capture_ref.as_ref() else {
-                    return glib::ControlFlow::Continue;
-                };
+                let session_error = session
+                    .borrow()
+                    .as_ref()
+                    .and_then(|instance| instance.error());
 
-                if let Some(error) = instance.error() {
-                    status.set_text(&format!("Screen capture stopped: {error}"));
-                    if let Some(mut instance) = capture_ref.take() {
+                let capture_error = capture
+                    .borrow()
+                    .as_ref()
+                    .and_then(|instance| instance.capture_error());
+
+                if let Some(error) = session_error.or(capture_error) {
+                    let message = format!("Screen capture stopped: {error}");
+                    status.set_text(&message);
+
+                    if let Some(mut instance) = session.borrow_mut().take() {
+                        let _ = instance.stop();
+                    }
+                    if let Some(mut instance) = capture.borrow_mut().take() {
                         instance.stop();
                     }
+                    if let Some(mut instance) = mouse.borrow_mut().take() {
+                        instance.stop();
+                    }
+                    if let Some(mut instance) = accessibility.borrow_mut().take() {
+                        instance.stop();
+                    }
+
+                    video_path.borrow_mut().take();
+                    events_paused.store(false, std::sync::atomic::Ordering::Release);
+
                     picture.set_paintable(gtk::gdk::Paintable::NONE);
                     start.set_sensitive(true);
                     stop.set_sensitive(false);
+                    pause_button.set_sensitive(false);
+                    pause_button.set_label("Pause");
+                    recorder_start.set_sensitive(true);
+                    recorder_stop.set_sensitive(false);
+                    recorder_status.set_text("Recorder stopped · capture failed");
+                    recorder_log.set_text(&message);
+                    save_button.set_sensitive(true);
+                    toast.add_toast(adw::Toast::new(&message));
                     return glib::ControlFlow::Continue;
                 }
 
-                if let Some(frame) = instance.latest_frame() {
-                    let bytes = glib::Bytes::from_owned(frame.pixels);
+                let frame = session
+                    .borrow()
+                    .as_ref()
+                    .and_then(|instance| instance.latest_frame())
+                    .or_else(|| {
+                        capture
+                            .borrow()
+                            .as_ref()
+                            .and_then(|instance| instance.latest_frame())
+                    });
+
+                if let Some(frame_ref) = frame.as_ref() {
+                    cursor_frame_width.set(frame_ref.width as i32);
+                    cursor_frame_height.set(frame_ref.height as i32);
+                    cursor_layer.queue_draw();
+
+                    let bytes = glib::Bytes::from_owned(frame_ref.pixels.clone());
                     let texture = gtk::gdk::MemoryTexture::new(
-                        frame.width as i32,
-                        frame.height as i32,
+                        frame_ref.width as i32,
+                        frame_ref.height as i32,
                         gtk::gdk::MemoryFormat::B8g8r8a8,
                         &bytes,
-                        frame.stride,
+                        frame_ref.stride,
                     );
 
                     picture.set_paintable(Some(&texture));
+                }
+
+                if let Some(instance) = session.borrow().as_ref() {
+                    let stats = instance.stats();
+                    let state = instance.status();
+                    let dimensions = frame
+                        .as_ref()
+                        .map(|f| format!("{} × {}", f.width, f.height))
+                        .unwrap_or_else(|| "Screen".to_string());
+
                     status.set_text(&format!(
-                        "Live screen · {} × {} · PipeWire",
-                        frame.width, frame.height,
+                        "{} · {} · {} frames · {} dropped",
+                        dimensions, state, stats.frames_written, stats.frames_dropped,
                     ));
+                    pause_button.set_sensitive(state == "recording" || state == "paused");
+                    pause_button.set_label(if state == "paused" { "Resume" } else { "Pause" });
+                } else {
+                    pause_button.set_sensitive(false);
+                    pause_button.set_label("Pause");
+                    if let Some(frame) = frame {
+                        status
+                            .set_text(
+                                &format!("Live screen · {} × {}", frame.width, frame.height,),
+                            );
+                    }
                 }
 
                 glib::ControlFlow::Continue
@@ -2427,32 +2541,189 @@ fn build_ui(app: &adw::Application, start_minimized: bool) {
         let event_receiver = Rc::new(RefCell::new(event_receiver));
         let recorded_events: Rc<RefCell<Vec<TrainingEvent>>> = Rc::new(RefCell::new(Vec::new()));
 
+        // Virtual pointer input is handled only by the preview overlay. It is
+        // converted to relative desktop-pixel movements for workflow playback.
+        {
+            let motion = gtk::EventControllerMotion::new();
+            let sender = event_sender.clone();
+            let paused = recording_paused.clone();
+            let start_button = recorder_start.clone();
+            let layer = cursor_layer.clone();
+            let x_state = cursor_x.clone();
+            let y_state = cursor_y.clone();
+            let visible = cursor_visible.clone();
+            let frame_width = cursor_frame_width.clone();
+            let frame_height = cursor_frame_height.clone();
+
+            motion.connect_motion(move |_, x, y| {
+                let width = layer.width() as f64;
+                let height = layer.height() as f64;
+                let source_width = frame_width.get().max(1) as f64;
+                let source_height = frame_height.get().max(1) as f64;
+
+                if width <= 0.0 || height <= 0.0 {
+                    return;
+                }
+
+                // Match GTK's Contain fit so letterboxed margins are not
+                // interpreted as coordinates on the captured screen.
+                let scale = (width / source_width).min(height / source_height);
+                if scale <= 0.0 {
+                    return;
+                }
+
+                let image_width = source_width * scale;
+                let image_height = source_height * scale;
+                let offset_x = (width - image_width) / 2.0;
+                let offset_y = (height - image_height) / 2.0;
+
+                if x < offset_x
+                    || y < offset_y
+                    || x > offset_x + image_width
+                    || y > offset_y + image_height
+                {
+                    return;
+                }
+
+                let screen_x = ((x - offset_x) / scale).round() as i32;
+                let screen_y = ((y - offset_y) / scale).round() as i32;
+
+                x_state.set(x);
+                y_state.set(y);
+                visible.set(true);
+                layer.queue_draw();
+
+                if !start_button.is_sensitive()
+                    && !paused.load(std::sync::atomic::Ordering::Acquire)
+                {
+                    let _ = sender.send(TrainingEvent::VirtualMove {
+                        x: (screen_x as f32 / source_width as f32).clamp(0.0, 1.0),
+                        y: (screen_y as f32 / source_height as f32).clamp(0.0, 1.0),
+                        observed_at: Instant::now(),
+                    });
+                }
+            });
+
+            motion.connect_leave({
+                let visible = cursor_visible.clone();
+                let layer = cursor_layer.clone();
+                move |_| {
+                    visible.set(false);
+                    layer.queue_draw();
+                }
+            });
+
+            cursor_layer.add_controller(motion);
+        }
+
+        {
+            let click = gtk::GestureClick::new();
+            click.set_button(1);
+
+            let sender = event_sender.clone();
+            let paused = recording_paused.clone();
+            let start_button = recorder_start.clone();
+            let layer = cursor_layer.clone();
+            let x_state = cursor_x.clone();
+            let y_state = cursor_y.clone();
+            let visible = cursor_visible.clone();
+            let frame_width = cursor_frame_width.clone();
+            let frame_height = cursor_frame_height.clone();
+
+            click.connect_pressed(move |_, _, x, y| {
+                let width = layer.width() as f64;
+                let height = layer.height() as f64;
+                let source_width = frame_width.get().max(1) as f64;
+                let source_height = frame_height.get().max(1) as f64;
+
+                if width <= 0.0 || height <= 0.0 {
+                    return;
+                }
+
+                let scale = (width / source_width).min(height / source_height);
+                if scale <= 0.0 {
+                    return;
+                }
+
+                let offset_x = (width - source_width * scale) / 2.0;
+                let offset_y = (height - source_height * scale) / 2.0;
+
+                if x < offset_x
+                    || y < offset_y
+                    || x > offset_x + source_width * scale
+                    || y > offset_y + source_height * scale
+                {
+                    return;
+                }
+
+                x_state.set(x);
+                y_state.set(y);
+                visible.set(true);
+                layer.queue_draw();
+
+                if !start_button.is_sensitive()
+                    && !paused.load(std::sync::atomic::Ordering::Acquire)
+                {
+                    let screen_x = ((x - offset_x) / scale).round() as i32;
+                    let screen_y = ((y - offset_y) / scale).round() as i32;
+
+                    let _ = sender.send(TrainingEvent::VirtualClick {
+                        button: "left".into(),
+                        x: (screen_x as f32 / source_width as f32).clamp(0.0, 1.0),
+                        y: (screen_y as f32 / source_height as f32).clamp(0.0, 1.0),
+                        observed_at: Instant::now(),
+                    });
+                }
+            });
+
+            cursor_layer.add_controller(click);
+        }
+
         {
             let mouse = active_mouse.clone();
             let accessibility = active_accessibility.clone();
             let start_button = recorder_start.clone();
             let stop_button = recorder_stop.clone();
+            let pause_button = recorder_pause.clone();
             let status = recorder_status.clone();
             let log = recorder_log.clone();
             let sender = event_sender.clone();
             let toast = toasts.clone();
             let events = recorded_events.clone();
             let save_button = save_recording_button.clone();
+            let capture = active_capture.clone();
+            let video_session = active_video_session.clone();
+            let video_path = active_video_path.clone();
+            let events_paused = recording_paused.clone();
 
             recorder_start.connect_clicked(move |_| {
-                if mouse.borrow().is_some() || accessibility.borrow().is_some() {
+                if mouse.borrow().is_some()
+                    || accessibility.borrow().is_some()
+                    || video_session.borrow().is_some()
+                {
+                    return;
+                }
+
+                if capture.borrow().is_none() {
+                    toast.add_toast(adw::Toast::new(
+                        "Start the screen preview before beginning a video recording.",
+                    ));
                     return;
                 }
 
                 // Each recording starts a fresh sequence; never append stale events.
                 events.borrow_mut().clear();
+                events_paused.store(false, std::sync::atomic::Ordering::Release);
                 save_button.set_sensitive(false);
                 status.set_text("Starting recording...");
                 log.set_text("Starting physical input and accessibility recording...");
 
                 let mouse_sender = sender.clone();
+                let mouse_paused = events_paused.clone();
                 let mouse_callback = Arc::new(move |event| {
-                    let _ = mouse_sender.send(TrainingEvent::Mouse(event, Instant::now()));
+                    if !mouse_paused.load(std::sync::atomic::Ordering::Acquire) {
+                        let _ = mouse_sender.send(TrainingEvent::Mouse(event, Instant::now()));
+                    }
                 });
 
                 match MouseRecorder::start(mouse_callback) {
@@ -2468,16 +2739,84 @@ fn build_ui(app: &adw::Application, start_minimized: bool) {
                     }
                 }
 
+                // Transfer the authorized preview capture into the video session.
+                let capture_instance = capture
+                    .borrow_mut()
+                    .take()
+                    .expect("capture presence checked before starting recording");
+
+                let videos_dir = std::env::var_os("XDG_VIDEOS_DIR")
+                    .map(std::path::PathBuf::from)
+                    .or_else(|| {
+                        std::env::var_os("HOME")
+                            .map(|home| std::path::PathBuf::from(home).join("Videos"))
+                    })
+                    .unwrap_or_else(|| std::env::temp_dir().join("Videos"));
+
+                let timestamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos();
+
+                let output_path = videos_dir
+                    .join("Poltergeist")
+                    .join(format!("recording-{timestamp}.mp4"));
+
+                let sink = match poltergeist_backends::Mp4FileSink::create(
+                    &output_path,
+                    30,
+                ) {
+                    Ok(sink) => Box::new(sink),
+                    Err(error) => {
+                        *capture.borrow_mut() = Some(capture_instance);
+                        if let Some(mut instance) = mouse.borrow_mut().take() {
+                            instance.stop();
+                        }
+                        toast.add_toast(adw::Toast::new(&format!(
+                            "Could not create MP4 recording: {error}"
+                        )));
+                        return;
+                    }
+                };
+
+                match poltergeist_backends::VideoRecordingSession::start(
+                    capture_instance,
+                    sink,
+                ) {
+                    Ok(session) => {
+                        *video_session.borrow_mut() = Some(session);
+                        *video_path.borrow_mut() = Some(output_path.clone());
+                        toast.add_toast(adw::Toast::new(&format!(
+                            "Video recording started: {}",
+                            output_path.display()
+                        )));
+                    }
+                    Err(error) => {
+                        if let Some(mut instance) = mouse.borrow_mut().take() {
+                            instance.stop();
+                        }
+                        toast.add_toast(adw::Toast::new(&format!(
+                            "Could not start video recording: {error}. Restart the preview and try again."
+                        )));
+                        return;
+                    }
+                }
+
                 let accessibility_sender = sender.clone();
+                let accessibility_paused = events_paused.clone();
 
                 match AccessibilityRecorder::start(move |event| {
-                    let _ = accessibility_sender
-                        .send(TrainingEvent::Accessibility(event, Instant::now()));
+                    if !accessibility_paused.load(std::sync::atomic::Ordering::Acquire) {
+                        let _ = accessibility_sender
+                            .send(TrainingEvent::Accessibility(event, Instant::now()));
+                    }
                 }) {
                     Ok(instance) => {
                         *accessibility.borrow_mut() = Some(instance);
                         start_button.set_sensitive(false);
                         stop_button.set_sensitive(true);
+                        pause_button.set_sensitive(true);
+                        pause_button.set_label("Pause");
                         save_button.set_sensitive(false);
                         status.set_text("Recording · 0 interactions");
                         log.set_text(
@@ -2488,14 +2827,19 @@ fn build_ui(app: &adw::Application, start_minimized: bool) {
                         toast.add_toast(adw::Toast::new("Visual workflow recording started."));
                     }
                     Err(error) => {
-                        if let Some(mut instance) = mouse.borrow_mut().take() {
-                            instance.stop();
-                        }
-
-                        log.set_text("Accessibility recorder could not start.");
-                        toast.add_toast(adw::Toast::new(&format!(
-                            "Could not start accessibility recording: {error}"
-                        )));
+                        // Physical input recording remains usable without AT-SPI.
+                        status.set_text("Recording · accessibility helper unavailable");
+                        log.set_text(&format!(
+                            "Recording mouse and keyboard actions.                              Accessibility assistance is unavailable: {error}"
+                        ));
+                        start_button.set_sensitive(false);
+                        stop_button.set_sensitive(true);
+                        pause_button.set_sensitive(true);
+                        pause_button.set_label("Pause");
+                        save_button.set_sensitive(false);
+                        toast.add_toast(adw::Toast::new(
+                            "Recording started. Accessibility assistance is unavailable."
+                        ));
                     }
                 }
             });
@@ -2506,11 +2850,21 @@ fn build_ui(app: &adw::Application, start_minimized: bool) {
             let accessibility = active_accessibility.clone();
             let start_button = recorder_start.clone();
             let stop_button = recorder_stop.clone();
+            let pause_button = recorder_pause.clone();
             let status = recorder_status.clone();
             let toast = toasts.clone();
             let save_button = save_recording_button.clone();
+            let capture = active_capture.clone();
+            let active_video_session = active_video_session.clone();
+            let video_path = active_video_path.clone();
+            let preview_picture = preview_picture.clone();
+            let preview_status = preview_status.clone();
+            let preview_start = preview_start.clone();
+            let events_paused = recording_paused.clone();
 
             recorder_stop.connect_clicked(move |_| {
+                events_paused.store(false, std::sync::atomic::Ordering::Release);
+
                 if let Some(mut instance) = mouse.borrow_mut().take() {
                     instance.stop();
                 }
@@ -2519,8 +2873,39 @@ fn build_ui(app: &adw::Application, start_minimized: bool) {
                     instance.stop();
                 }
 
+                if let Some(mut instance) = capture.borrow_mut().take() {
+                    instance.stop();
+                }
+
+                if let Some(mut instance) = active_video_session.borrow_mut().take() {
+                    let path = video_path.borrow_mut().take();
+                    match instance.stop() {
+                        Ok(stats) => {
+                            if let Some(path) = path {
+                                toast.add_toast(adw::Toast::new(&format!(
+                                    "Saved {} · {} frames · {} dropped",
+                                    path.display(),
+                                    stats.frames_written,
+                                    stats.frames_dropped,
+                                )));
+                            }
+                        }
+                        Err(error) => {
+                            toast.add_toast(adw::Toast::new(&format!(
+                                "Video finalization failed: {error}"
+                            )));
+                        }
+                    }
+                }
+
+                preview_picture.set_paintable(gtk::gdk::Paintable::NONE);
+                preview_status.set_text("Preview stopped.");
+                preview_start.set_sensitive(true);
+
                 start_button.set_sensitive(true);
                 stop_button.set_sensitive(false);
+                pause_button.set_sensitive(false);
+                pause_button.set_label("Pause");
                 save_button.set_sensitive(true);
                 status.set_text("Recorder stopped");
                 toast.add_toast(adw::Toast::new("Visual workflow recording stopped."));
@@ -2546,22 +2931,48 @@ fn build_ui(app: &adw::Application, start_minimized: bool) {
                     return;
                 };
 
-                // Save physical mouse events in their original observed order.
-                // Accessibility events remain available in the timeline but are
-                // not converted into additional clicks, avoiding duplicate actions.
+                // Save physical input actions using one shared monotonic clock.
+                // Accessibility observations remain in the timeline, but are not
+                // converted into synthetic clicks or text-entry actions.
                 let recorded = events.borrow();
-                let mut drafts: Vec<(u64, String, serde_json::Value)> = Vec::new();
+                let mut drafts: Vec<(Instant, String, serde_json::Value)> = Vec::new();
 
                 for event in recorded.iter() {
-                    let TrainingEvent::Mouse(mouse_event, _) = event else {
+                    match event {
+                        TrainingEvent::VirtualMove { x, y, observed_at } => {
+                            drafts.push((
+                                *observed_at,
+                                "move_cursor".into(),
+                                serde_json::json!({"x": x, "y": y}),
+                            ));
+                            continue;
+                        }
+                        TrainingEvent::VirtualClick { button, x, y, observed_at } => {
+                            if ["left", "right", "middle"].contains(&button.as_str()) {
+                                drafts.push((
+                                    *observed_at,
+                                    "click".into(),
+                                    serde_json::json!({
+                                        "button": button,
+                                        "x": x,
+                                        "y": y
+                                    }),
+                                ));
+                            }
+                            continue;
+                        }
+                        _ => {}
+                    }
+
+                    let TrainingEvent::Mouse(mouse_event, observed_at) = event else {
                         continue;
                     };
 
                     match mouse_event {
-                        RecordedMouseEvent::Move { dx, dy, elapsed_ms } => {
+                        RecordedMouseEvent::Move { dx, dy, .. } => {
                             if *dx != 0 || *dy != 0 {
                                 drafts.push((
-                                    *elapsed_ms,
+                                    *observed_at,
                                     "move_cursor_relative".into(),
                                     serde_json::json!({
                                         "dx": dx,
@@ -2570,13 +2981,13 @@ fn build_ui(app: &adw::Application, start_minimized: bool) {
                                 ));
                             }
                         }
-                        RecordedMouseEvent::Click { button, elapsed_ms } => {
+                        RecordedMouseEvent::Click { button, .. } => {
                             if !["left", "right", "middle"].contains(&button.as_str()) {
                                 continue;
                             }
 
                             drafts.push((
-                                *elapsed_ms,
+                                *observed_at,
                                 "click".into(),
                                 serde_json::json!({
                                     "button": button
@@ -2586,11 +2997,11 @@ fn build_ui(app: &adw::Application, start_minimized: bool) {
                         RecordedMouseEvent::Scroll {
                             horizontal,
                             vertical,
-                            elapsed_ms,
+                            ..
                         } => {
                             if *horizontal != 0 || *vertical != 0 {
                                 drafts.push((
-                                    *elapsed_ms,
+                                    *observed_at,
                                     "scroll".into(),
                                     serde_json::json!({
                                         "horizontal": horizontal,
@@ -2599,18 +3010,18 @@ fn build_ui(app: &adw::Application, start_minimized: bool) {
                                 ));
                             }
                         }
-                        RecordedMouseEvent::Key { key, elapsed_ms } => {
+                        RecordedMouseEvent::Key { key, .. } => {
                             drafts.push((
-                                *elapsed_ms,
+                                *observed_at,
                                 "key_tap".into(),
                                 serde_json::json!({
                                     "key": key
                                 }),
                             ));
                         }
-                        RecordedMouseEvent::KeyCombo { keys, elapsed_ms } => {
+                        RecordedMouseEvent::KeyCombo { keys, .. } => {
                             drafts.push((
-                                *elapsed_ms,
+                                *observed_at,
                                 "key_combo".into(),
                                 serde_json::json!({
                                     "keys": keys
@@ -2620,12 +3031,18 @@ fn build_ui(app: &adw::Application, start_minimized: bool) {
                     }
                 }
 
+                // The event receiver can batch callbacks, so sort by their
+                // actual observation time before creating workflow steps.
+                drafts.sort_by_key(|(observed_at, _, _)| *observed_at);
+
                 if drafts.is_empty() {
                     toast.add_toast(adw::Toast::new(
                         "No supported mouse, scroll or keyboard actions were recorded.",
                     ));
                     return;
                 }
+
+                let first_event_time = drafts[0].0;
 
                 let existing = match store.list_workflow_steps(workflow_id.as_str()) {
                     Ok(steps) => steps,
@@ -2653,7 +3070,14 @@ fn build_ui(app: &adw::Application, start_minimized: bool) {
                 let mut saved = 0usize;
                 let mut failed = false;
 
-                for (index, (elapsed_ms, action_type, parameters)) in drafts.iter().enumerate() {
+                for (index, (observed_at, action_type, parameters)) in
+                    drafts.iter().enumerate()
+                {
+                    let elapsed_ms = observed_at
+                        .saturating_duration_since(first_event_time)
+                        .as_millis()
+                        .min(u64::MAX as u128) as u64;
+
                     // Store the time between successive recorded events as a
                     // workflow wait step. Large waits are supported by the engine.
                     let delay = elapsed_ms.saturating_sub(previous_elapsed);
@@ -2703,7 +3127,7 @@ fn build_ui(app: &adw::Application, start_minimized: bool) {
                         }
                     }
 
-                    previous_elapsed = *elapsed_ms;
+                    previous_elapsed = elapsed_ms;
                 }
 
                 if !failed {
@@ -2729,6 +3153,12 @@ fn build_ui(app: &adw::Application, start_minimized: bool) {
                     recorded_events.borrow_mut().push(event.clone());
 
                     let line = match event {
+                        TrainingEvent::VirtualMove { .. } => {
+                            continue;
+                        }
+                        TrainingEvent::VirtualClick { button, x, y, .. } => {
+                            format!("PREVIEW CLICK · {button} · x {:.3} · y {:.3}", x, y)
+                        }
                         TrainingEvent::Mouse(RecordedMouseEvent::Move { .. }, _) => {
                             // Movement is deliberately omitted from the interaction
                             // timeline so it cannot bury the actual button clicks.
@@ -2971,11 +3401,12 @@ fn build_ui(app: &adw::Application, start_minimized: bool) {
         glib::timeout_add_local(Duration::from_millis(250), move || {
             let snapshot = progress.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let total = snapshot.total_repetitions.max(1);
-            let fraction = if snapshot.total_steps == 0 {
+            let total_actions = snapshot.total_steps.saturating_mul(total as usize);
+            let completed_actions = snapshot.steps_completed;
+            let fraction = if total_actions == 0 {
                 0.0
             } else {
-                (snapshot.steps_completed as f64 / (snapshot.total_steps as f64 * total as f64))
-                    .clamp(0.0, 1.0)
+                (completed_actions as f64 / total_actions as f64).clamp(0.0, 1.0)
             };
             bar.set_fraction(fraction);
             bar.set_text(Some(&format!("{:.0}%", fraction * 100.0)));
@@ -3603,8 +4034,8 @@ fn build_ui(app: &adw::Application, start_minimized: bool) {
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Poltergeist")
-        .default_width(840)
-        .default_height(620)
+        .default_width(1180)
+        .default_height(820)
         .content(&toasts)
         .build();
     window.set_resizable(true);

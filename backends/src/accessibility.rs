@@ -323,7 +323,14 @@ pub fn invoke_accessible_control(
     let mut matches = Vec::new();
 
     for application in applications {
-        if !application.name.eq_ignore_ascii_case(application_name) {
+        let display_match = application.name.eq_ignore_ascii_case(application_name);
+        let bus_match = application
+            .root
+            .name
+            .to_string()
+            .eq_ignore_ascii_case(application_name);
+
+        if !display_match && !bus_match {
             continue;
         }
 
