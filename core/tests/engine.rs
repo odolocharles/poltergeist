@@ -467,3 +467,101 @@ fn pause_during_button_hold_releases_once_and_resumes_without_repressing() {
     assert!(!final_state.paused);
     assert!(!final_state.pressed);
 }
+
+struct FailingReleaseInput {
+    events: Arc<Mutex<Vec<Ev>>>,
+    release_attempts: Arc<AtomicUsize>,
+}
+
+impl InputBackend for FailingReleaseInput {
+    fn move_to(&mut self, x: f32, y: f32) -> Result<()> {
+        self.events.lock().unwrap().push(Ev::Move(x, y));
+        Ok(())
+    }
+
+    fn press(&mut self, _: Button) -> Result<()> {
+        self.events.lock().unwrap().push(Ev::Press);
+        Ok(())
+    }
+
+    fn release(&mut self, _: Button) -> Result<()> {
+        self.events.lock().unwrap().push(Ev::Release);
+        self.release_attempts.fetch_add(1, Ordering::SeqCst);
+        Err(Error::Backend("intentional release failure".into()))
+    }
+
+    fn key_down(&mut self, _: Key) -> Result<()> {
+        Ok(())
+    }
+
+    fn key_up(&mut self, _: Key) -> Result<()> {
+        Ok(())
+    }
+
+    fn tap_idle_key(&mut self) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn shutdown_reports_persistent_button_release_failure() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let release_attempts = Arc::new(AtomicUsize::new(0));
+
+    let mut cfg = Config::default();
+    cfg.mode = Mode::Cursor;
+    cfg.min_interval_s = 100.0;
+    cfg.max_interval_s = 100.0;
+    cfg.click.enabled = true;
+    cfg.click.x = 0.5;
+    cfg.click.y = 0.5;
+    cfg.click.min_interval_s = 0.05;
+    cfg.click.max_interval_s = 0.05;
+    cfg.click.hold_ms_min = 5000;
+    cfg.click.hold_ms_max = 5000;
+
+    let state = new_state();
+    let stop = Arc::new(AtomicBool::new(false));
+    let input = FailingReleaseInput {
+        events: events.clone(),
+        release_attempts: release_attempts.clone(),
+    };
+
+    let (cfg2, state2, stop2) = (cfg.shared(), state.clone(), stop.clone());
+    let handle = thread::spawn(move || {
+        Engine::new(cfg2, Box::new(input), Box::new(NoPower), stop2, state2).run()
+    });
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let pressed = events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| *event == Ev::Press);
+
+        if pressed {
+            break;
+        }
+
+        assert!(
+            std::time::Instant::now() < deadline,
+            "engine should begin the configured click"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    stop.store(true, Ordering::Release);
+
+    let result = handle.join().unwrap();
+    assert!(result.is_err(), "shutdown must report release failure");
+    assert!(
+        release_attempts.load(Ordering::SeqCst) >= 2,
+        "shutdown and final drop should both attempt cleanup"
+    );
+    assert!(
+        state.lock().unwrap().pressed,
+        "failed release must not be reported as successful"
+    );
+    assert!(!state.lock().unwrap().running);
+}

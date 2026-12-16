@@ -392,14 +392,14 @@ impl App {
                     Pos2::new(rect.left() + rect.width() * f, rect.top()),
                     Pos2::new(rect.left() + rect.width() * f, rect.bottom()),
                 ],
-                Stroke::new(1.0, c),
+                Stroke::new(1.0_f32, c),
             );
             painter.line_segment(
                 [
                     Pos2::new(rect.left(), rect.top() + rect.height() * f),
                     Pos2::new(rect.right(), rect.top() + rect.height() * f),
                 ],
-                Stroke::new(1.0, c),
+                Stroke::new(1.0_f32, c),
             );
         }
         let (target, enabled) = {
@@ -409,14 +409,14 @@ impl App {
         if enabled {
             let p = to_screen(rect, target);
             let col = Color32::from_rgb(255, 200, 60);
-            painter.circle_stroke(p, 10.0, Stroke::new(1.5, col));
+            painter.circle_stroke(p, 10.0, Stroke::new(1.5_f32, col));
             painter.line_segment(
                 [p - Vec2::new(16.0, 0.0), p + Vec2::new(16.0, 0.0)],
-                Stroke::new(1.5, col),
+                Stroke::new(1.5_f32, col),
             );
             painter.line_segment(
                 [p - Vec2::new(0.0, 16.0), p + Vec2::new(0.0, 16.0)],
-                Stroke::new(1.5, col),
+                Stroke::new(1.5_f32, col),
             );
         }
         paint_pointer(&painter, rect, snap, 1.0);
@@ -649,7 +649,7 @@ fn window_button(ui: &mut egui::Ui, kind: WinBtn) -> egui::Response {
     let p = ui.painter();
     p.rect_filled(rect, 4.0, bg);
     let c = rect.center();
-    let st = Stroke::new(1.6, Color32::from_gray(230));
+    let st = Stroke::new(1.6_f32, Color32::from_gray(230));
     match kind {
         WinBtn::Minimize => {
             p.line_segment([c + Vec2::new(-5.0, 3.0), c + Vec2::new(5.0, 3.0)], st);
@@ -732,7 +732,7 @@ fn paint_pointer(painter: &egui::Painter, rect: Rect, snap: &Snap, scale: f32) {
             painter.circle_stroke(
                 to_screen(rect, (*x, *y)),
                 (8.0 + age * 60.0) * scale,
-                Stroke::new(3.0, Color32::from_rgba_unmultiplied(80, 200, 255, a)),
+                Stroke::new(3.0_f32, Color32::from_rgba_unmultiplied(80, 200, 255, a)),
             );
         }
     }
@@ -750,7 +750,7 @@ fn paint_pointer(painter: &egui::Painter, rect: Rect, snap: &Snap, scale: f32) {
     painter.circle_stroke(
         p,
         14.0 * scale,
-        Stroke::new(3.0, Color32::from_rgb(255, 80, 80)),
+        Stroke::new(3.0_f32, Color32::from_rgb(255, 80, 80)),
     );
     painter.circle_filled(p, 4.0 * scale, Color32::from_rgb(255, 80, 80));
 }
