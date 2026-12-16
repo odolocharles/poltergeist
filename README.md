@@ -1,168 +1,226 @@
 # 👻 Poltergeist
 
-**Keeps your computer awake, and can move the mouse or click for you.**
-It works offline, needs no account, and sends nothing anywhere.
+**Keep your computer awake. Move the mouse. Automate clicks.**
 
-- **Keep awake:** stops your screen from turning off or locking.
-- **Move the cursor:** small, natural movements so the computer never looks idle.
-- **Auto-click:** clicks a spot you choose, as often as you choose.
+Poltergeist is a desktop utility for keeping your computer active and automating simple mouse actions.
 
-## Linux desktop documentation
+- Keep your screen awake.
+- Move the mouse automatically.
+- Automatically click a selected position.
+- Configure how frequently actions happen and when they stop.
 
-The Linux desktop release has dedicated installation and usage guides:
+**Current release:** v0.5.4
+**Supported platforms:** Linux (x86_64) and Windows 10/11 (64-bit).
 
-- [Linux release notes](docs/releases/linux-0.5.3.md)
-- [Installation](docs/linux/INSTALLATION.md)
-- [Quick start](docs/linux/QUICKSTART.md)
-- [Workflow automation](docs/linux/WORKFLOWS.md)
-- [Screen capture and video recording](docs/linux/SCREEN-RECORDING.md)
-- [Troubleshooting](docs/linux/TROUBLESHOOTING.md)
-- [Maintainer release checklist](docs/releases/LINUX-RELEASE-CHECKLIST.md)
+[GitHub Releases](https://github.com/odolocharles/poltergeist/releases)
 
-## Download
+---
 
-Pick the file for your device. Then follow the matching steps below.
+## 1. Download and install
 
-| Your device | Download |
-|---|---|
-| **Windows** 10 or 11 | [Poltergeist-Setup.exe](https://github.com/odolocharles/poltergeist/releases/latest/download/Poltergeist-Setup.exe) |
-| **Mac** (macOS 11 or newer) | [Poltergeist.dmg](https://github.com/odolocharles/poltergeist/releases/latest/download/Poltergeist.dmg) |
-| **Linux** (Fedora, Ubuntu and similar) | [poltergeist-linux-x86_64.run](https://github.com/odolocharles/poltergeist/releases/latest/download/poltergeist-linux-x86_64.run) |
-| **Android** 8 or newer | [poltergeist.apk](https://github.com/odolocharles/poltergeist/releases/latest/download/poltergeist.apk) |
+### Linux — Fedora, Ubuntu and compatible distributions
 
-All versions are on the [Releases page](https://github.com/odolocharles/poltergeist/releases).
+Open Terminal and run these commands:
 
-## Install
-
-### Windows
-
-1. Double-click **Poltergeist-Setup.exe**.
-2. If Windows shows **"Windows protected your PC"**, click **More info**, then **Run anyway**. This appears because the app is new and not yet signed with a paid certificate. It is safe.
-3. Click **Next**, then **Install**, then **Finish**. Poltergeist opens.
-
-You can tick **Start Poltergeist when I sign in** during setup so it is always ready.
-
-### Mac
-
-1. Double-click **Poltergeist.dmg**. A window opens.
-2. Drag **Poltergeist** onto the **Applications** folder.
-3. Open your **Applications** folder, **right-click** Poltergeist, choose **Open**, then click **Open** again. You only need to do this the first time (the app is not yet notarized by Apple).
-4. Click **Start**. When your Mac asks for **Accessibility** access, click **Open System Settings**, switch **Poltergeist** on, then click **Start** again. Without this permission your Mac ignores the mouse and clicks, so Poltergeist can only simulate.
-
-### Linux
-
-You need a recent desktop with GTK 4 and libadwaita. Fedora 40 or newer and Ubuntu 24.04 or newer have them. Open **Terminal** and run:
+**Step 1: Download the installer**
 
 ```bash
 cd ~/Downloads
+
+curl -fLO https://github.com/odolocharles/poltergeist/releases/download/v0.5.4/poltergeist-linux-x86_64.run
+```
+
+**Step 2: Make it executable**
+
+```bash
 chmod +x poltergeist-linux-x86_64.run
+```
+
+**Step 3: Run the installer**
+
+```bash
 ./poltergeist-linux-x86_64.run
 ```
 
-It installs Poltergeist and adds it to your app menu. It asks once for your password, to allow real mouse and click control. Say **Y**. Then **log out and log in again once**, and open **Poltergeist** from your app menu.
+Follow the installer's instructions. If it asks to configure mouse-control permissions, approve the setup if you want real mouse movement and clicking.
 
-If something is missing, the installer tells you the exact command to run.
+You may be asked for your password to configure system-level input permissions.
 
-### Android
+**Step 4: Open Poltergeist**
 
-1. On your phone, download **poltergeist.apk** (or download it on a computer and copy it over).
-2. Tap the file. If your phone asks, allow installing from that source ("Install unknown apps").
-3. Open **Poltergeist** and tap **Keep screen awake**.
+After installation, find **Poltergeist** in your desktop application menu and launch it.
 
-On Android, Poltergeist keeps the screen on **while the app is open and in front**. Phones do not allow an app to move a cursor or tap for you, so this version only does keep-awake.
+If you have just configured input permissions and mouse control is unavailable, log out and log back in before trying again.
 
-## How to use it
+**Useful Linux installer commands**
+
+Check installer version:
+
+```bash
+~/Downloads/poltergeist-linux-x86_64.run --version
+```
+
+Show installer options:
+
+```bash
+~/Downloads/poltergeist-linux-x86_64.run --help
+```
+
+Uninstall Poltergeist:
+
+```bash
+~/Downloads/poltergeist-linux-x86_64.run --uninstall
+```
+
+The uninstall option removes the installed application files and desktop entry. It does not automatically remove the system-level mouse-control permission configuration.
+
+Only if you also want to remove that permission configuration, run:
+
+```bash
+sudo rm -f /etc/udev/rules.d/99-poltergeist-uinput.rules
+sudo rm -f /etc/modules-load.d/poltergeist-uinput.conf
+sudo udevadm control --reload-rules
+```
+
+### Windows — Windows 10 and Windows 11 (64-bit)
+
+Open **PowerShell** and run:
+
+**Step 1: Download the installer**
+
+```powershell
+$installer = "$env:USERPROFILE\Downloads\Poltergeist-Setup.exe"
+
+Invoke-WebRequest `
+  "https://github.com/odolocharles/poltergeist/releases/download/v0.5.4/Poltergeist-Setup.exe" `
+  -OutFile $installer
+```
+
+**Step 2: Start installation**
+
+```powershell
+Start-Process $installer
+```
+
+Follow the installer:
+
+1. Click **Next**.
+2. Click **Install**.
+3. Wait for installation to finish.
+4. Click **Finish**.
+
+The installer can launch Poltergeist automatically.
+
+You can optionally select these installer tasks:
+
+- Create a desktop shortcut.
+- Start Poltergeist automatically when you sign in to Windows.
+
+If Windows displays a security warning, verify that you downloaded the installer from the official Poltergeist GitHub release before deciding whether to proceed.
+
+**Uninstall on Windows**
+
+1. Open **Settings**.
+2. Select **Apps → Installed apps**.
+3. Find **Poltergeist**.
+4. Select **Uninstall**.
+
+---
+
+## 2. How to use Poltergeist
 
 1. Open Poltergeist.
-2. Under **What should it do?**, pick **Keep awake**, **Move cursor**, or **Both**.
-3. To click automatically, turn on **Click automatically**, then **click inside the preview** to choose where it clicks. Choose how often, and optionally how many clicks before it stops.
-4. Press **Start**. Press **Stop** whenever you want it to stop.
+2. Under **What should it do?**, choose:
+   - **Keep awake** — prevent inactivity.
+   - **Move cursor** — move the mouse automatically.
+   - **Both** — keep awake and move the cursor.
+3. To enable automatic clicking, turn on **Click automatically**.
+4. Click inside the preview to choose the click position.
+5. Choose the clicking interval.
+6. Optionally configure how many clicks should happen before stopping.
+7. Press **Start**.
 
-Everything you change takes effect straight away and is saved automatically.
+Press **Stop** whenever you want to end an active task.
 
-**Want to check that clicking really works?** Use the **Test pad**: place the click spot over the pad and watch its counter go up.
+### Test automatic clicking
 
-**Stay safe with auto-click.** It clicks whatever is under the pointer, so pick a harmless spot first. Setting **Stop after clicks** means it always stops by itself.
+Use the built-in **Test pad** to check whether automatic clicking works.
 
-## If something goes wrong
+Place the click position over the test pad and observe its counter.
 
-**It says "Simulation" and the mouse does not move.**
-Poltergeist is not yet allowed to control the mouse. On **Linux**, run the installer again and answer **Y**, then log out and in. On a **Mac**, allow it under System Settings, Privacy & Security, Accessibility. On **Windows** this should not happen; if it does, close and reopen the app.
+**Safety:** Automatic clicking affects whatever is underneath the pointer. Test it on a harmless area before using it elsewhere.
 
-**Windows or Mac blocks the app when I open it.**
-Follow the install steps above. The first-time warning is normal for new apps.
+---
 
-**Clicks do not work inside some Windows programs.**
-Windows does not let one app click inside programs running as administrator. Right-click Poltergeist and choose **Run as administrator**.
+## 3. Troubleshooting
 
-**My phone screen still turns off.**
-Android only keeps the screen on while Poltergeist is open and in front. Leave it on screen.
+### Linux: The application does not appear in the application menu
 
-**The Mac asks for Accessibility again after an update.**
-That is normal for now. Switch it on again.
-
-## Start it with your computer
-
-- **Windows:** tick the option during setup, or put a shortcut to Poltergeist in the `shell:startup` folder.
-- **Mac:** System Settings, General, Login Items, then **+**, then choose Poltergeist.
-- **Linux:** add Poltergeist under **Startup Applications**, or use the background service below.
-
-<details>
-<summary>Linux background service (no window needed)</summary>
+Try running the installed desktop application directly:
 
 ```bash
-mkdir -p ~/.config/systemd/user
-cat > ~/.config/systemd/user/poltergeist.service << 'EOF'
-[Unit]
-Description=Poltergeist keep-awake and automation
-
-[Service]
-ExecStart=%h/.local/bin/poltergeist run
-Restart=on-failure
-
-[Install]
-WantedBy=default.target
-EOF
-systemctl --user enable --now poltergeist
+~/.local/bin/poltergeist-gtk
 ```
 
-It uses the same settings as the app. Stop it with `systemctl --user disable --now poltergeist`.
-</details>
+If the command reports a missing library or dependency, install the dependency indicated by the error and try again.
 
-<details>
-<summary>Command line (optional)</summary>
+### Linux: Mouse movement or clicking does not work
+
+The application may not have access to `/dev/uinput`.
+
+Run the installer again and follow its input-permission setup instructions. If permissions were just configured, log out and log back in.
+
+Check whether the device exists:
 
 ```bash
-poltergeist run --dry-run                              # show what it would do, touch nothing
-poltergeist run --click-at 50,50 --click-every 5       # click the middle of the screen every 5 seconds
-poltergeist run --mode keep-awake                      # only keep the screen awake
-poltergeist config                                     # show your settings and where they are saved
+ls -l /dev/uinput
 ```
 
-`--click-at X,Y` is a position in percent of the screen. Stop with **Ctrl+C**. On Windows the command is `poltergeist.exe`, in the install folder. On a Mac it is `/Applications/Poltergeist.app/Contents/MacOS/poltergeist`.
-</details>
+### Linux: The installer is missing
 
-## Uninstall
+Download it again:
 
-- **Windows:** Settings, Apps, Installed apps, **Poltergeist**, Uninstall.
-- **Mac:** drag Poltergeist from Applications to the Bin.
-- **Linux:** run `./poltergeist-linux-x86_64.run --uninstall` from the folder you downloaded it to.
-- **Android:** press and hold the app icon, then Uninstall.
+```bash
+cd ~/Downloads
 
-## Privacy
+curl -fLO https://github.com/odolocharles/poltergeist/releases/download/v0.5.4/poltergeist-linux-x86_64.run
+```
 
-Poltergeist works entirely on your device. It has **no network access, no account, no tracking and no ads**. Your settings are a small file on your own computer. The Android app does not even ask for internet permission.
+### Windows: Poltergeist installs but does not open
 
-## Good to know
+1. Try launching it from the Windows Start menu.
+2. Restart Windows and try again.
+3. If it still does not open, report the error and your Windows version through the project's GitHub Issues page.
 
-- **Windows** marks automated clicks as "injected", and some security software can see that.
-- **Mac** needs the Accessibility permission, as described above.
-- **Linux** works on X11 and Wayland, and needs the one-time mouse-control permission from the installer.
-- **Android** is keep-awake only.
+### Windows: Mouse automation does not work in an elevated application
 
-## For developers
+Windows may restrict interaction with programs running with administrator privileges. If necessary, run Poltergeist with an appropriate privilege level.
 
-Building from source, the command-line tool, how releases are made, and the project layout are in [DEVELOPING.md](DEVELOPING.md).
+### The application says Simulation
+
+Simulation means the requested mouse action is not being performed as real input. Check your platform's input permissions and configuration.
+
+---
+
+## 4. Privacy
+
+Poltergeist is designed to run locally on your computer. Your settings are stored on your device.
+
+Do not use automatic clicking on sensitive controls, financial transactions, or other actions where an unintended click could cause harm.
+
+---
+
+## 5. Get help and report problems
+
+For bugs, installation problems, or feature requests:
+
+[Poltergeist GitHub Issues](https://github.com/odolocharles/poltergeist/issues)
+
+For downloads and release notes:
+
+[Poltergeist GitHub Releases](https://github.com/odolocharles/poltergeist/releases)
+
+---
 
 ## License
 
