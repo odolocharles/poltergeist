@@ -53,9 +53,9 @@ jobs:
           path: dist/Poltergeist-Setup.exe
 
   release:
-    name: Publish Linux release
+    name: Publish GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux]
+    needs: [linux, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -66,7 +66,9 @@ jobs:
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
-          files: dist/poltergeist-linux-x86_64.run
+          files: |
+            dist/poltergeist-linux-x86_64.run
+            dist/Poltergeist-Setup.exe
           generate_release_notes: true
           repository: \${{ vars.RELEASE_REPO || github.repository }}
           token: \${{ secrets.RELEASE_TOKEN || github.token }}

@@ -3472,7 +3472,7 @@ dependencies = [
 
 [[package]]
 name = "poltergeist-app"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "android-activity",
  "eframe",
@@ -3483,7 +3483,7 @@ dependencies = [
 
 [[package]]
 name = "poltergeist-backends"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "atspi",
  "evdev",
@@ -3500,7 +3500,7 @@ dependencies = [
 
 [[package]]
 name = "poltergeist-cli"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "clap",
  "ctrlc",
@@ -3511,7 +3511,7 @@ dependencies = [
 
 [[package]]
 name = "poltergeist-core"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "directories",
  "rand",
@@ -3525,7 +3525,7 @@ dependencies = [
 
 [[package]]
 name = "poltergeist-gtk"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "gtk4",
  "libadwaita",
