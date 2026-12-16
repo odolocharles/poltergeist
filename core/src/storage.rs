@@ -762,6 +762,95 @@ impl Store {
         Ok(connection.execute("DELETE FROM workflow_steps WHERE id = ?1", [id])? > 0)
     }
 
+    /// Delete a step belonging to a workflow and normalize remaining positions.
+    pub fn delete_workflow_step_and_reindex(
+        &self,
+        workflow_id: &str,
+        step_id: &str,
+    ) -> Result<bool> {
+        let mut connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        let transaction = connection.transaction()?;
+
+        let deleted = transaction.execute(
+            "DELETE FROM workflow_steps WHERE id = ?1 AND workflow_id = ?2",
+            params![step_id, workflow_id],
+        )?;
+
+        if deleted == 0 {
+            transaction.commit()?;
+            return Ok(false);
+        }
+
+        let mut statement = transaction.prepare(
+            "SELECT id FROM workflow_steps
+             WHERE workflow_id = ?1
+             ORDER BY position, id",
+        )?;
+
+        let ids = statement
+            .query_map([workflow_id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        drop(statement);
+
+        for (position, id) in ids.iter().enumerate() {
+            transaction.execute(
+                "UPDATE workflow_steps SET position = ?1 WHERE id = ?2",
+                params![position as i64, id],
+            )?;
+        }
+
+        transaction.commit()?;
+        Ok(true)
+    }
+
+    /// Replace a workflow's step order after validating the complete ID list.
+    pub fn reorder_workflow_steps(
+        &self,
+        workflow_id: &str,
+        ordered_step_ids: &[String],
+    ) -> Result<()> {
+        let mut connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        let transaction = connection.transaction()?;
+
+        let mut statement =
+            transaction.prepare("SELECT id FROM workflow_steps WHERE workflow_id = ?1")?;
+
+        let mut existing = statement
+            .query_map([workflow_id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        drop(statement);
+
+        let mut requested = ordered_step_ids.to_vec();
+        existing.sort();
+        requested.sort();
+
+        if existing != requested {
+            return Err(Error::Storage(
+                "Step order must contain every workflow step exactly once.".into(),
+            ));
+        }
+
+        for (position, id) in ordered_step_ids.iter().enumerate() {
+            transaction.execute(
+                "UPDATE workflow_steps SET position = ?1 WHERE id = ?2 AND workflow_id = ?3",
+                params![position as i64, id, workflow_id],
+            )?;
+        }
+
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// Save a schedule for an existing workflow.
     pub fn create_schedule(&self, schedule: &Schedule) -> Result<()> {
         let connection = self

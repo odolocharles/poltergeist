@@ -309,6 +309,57 @@ pub fn invoke_accessible_action(object: &ObjectRef, action_index: i32) -> Result
     })
 }
 
+/// Resolve a control again at execution time and invoke its advertised action.
+///
+/// Matching is deliberately exact. If zero or multiple controls match, no
+/// action is performed.
+pub fn invoke_accessible_control(
+    application_name: &str,
+    role: &str,
+    control_name: &str,
+    action_name: &str,
+) -> Result<(), String> {
+    let applications = discover_accessible_applications()?;
+    let mut matches = Vec::new();
+
+    for application in applications {
+        if !application.name.eq_ignore_ascii_case(application_name) {
+            continue;
+        }
+
+        let inspected = inspect_accessible_application(&application)?;
+
+        for control in inspected.controls {
+            if control.role.eq_ignore_ascii_case(role) && control.name == control_name {
+                for (index, advertised_action) in control.action_names.iter().enumerate() {
+                    if advertised_action.eq_ignore_ascii_case(action_name) {
+                        matches.push((control.object.clone(), index as i32));
+                    }
+                }
+            }
+        }
+    }
+
+    match matches.len() {
+        0 => Err(format!(
+            "Could not find {role} '{control_name}' with action '{action_name}' in '{application_name}'."
+        )),
+        1 => {
+            let (object, index) = matches.remove(0);
+            if invoke_accessible_action(&object, index)? {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Application declined action '{action_name}' on '{control_name}'."
+                ))
+            }
+        }
+        count => Err(format!(
+            "Found {count} matching controls named '{control_name}' in '{application_name}'; refusing an ambiguous action."
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

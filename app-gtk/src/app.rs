@@ -1,14 +1,17 @@
 use adw::prelude::*;
 use gtk::{gio, glib};
-#[cfg(target_os = "linux")]
-use poltergeist_backends::ActivityMonitor;
 use poltergeist_backends::{
     dry_run::{DryRunInput, DryRunPower},
     NativeInput, NativePower,
 };
+#[cfg(target_os = "linux")]
+use poltergeist_backends::{
+    AccessibilityRecorder, ActivityMonitor, MouseRecorder, RecordedAccessibilityEvent,
+    RecordedMouseEvent,
+};
 use poltergeist_core::{
     state::new_state, Button, Config, Engine, InputBackend, Mode, MovementStyle, Paths,
-    PauseControl, PowerBackend, ScrollMode, SharedConfig, SharedState, Store,
+    PauseControl, PowerBackend, ScrollMode, SharedConfig, SharedState, Store, WorkflowProgress,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -17,7 +20,7 @@ use std::{
     rc::Rc,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -116,7 +119,8 @@ struct Controller {
     simulate: Cell<bool>,
     dirty_since: Cell<Option<Instant>>,
     storage_notice: Option<String>,
-    store: Option<Store>,
+    store: Option<Arc<Store>>,
+    workflow_progress: Arc<Mutex<WorkflowProgress>>,
 }
 
 type Backends = (Box<dyn InputBackend + Send>, Box<dyn PowerBackend + Send>);
@@ -132,7 +136,7 @@ impl Controller {
     fn new() -> Rc<Self> {
         let cfg = Config::load_or_create().unwrap_or_default();
         let (store, storage_notice) = match Store::open_default() {
-            Ok(store) => (Some(store), None),
+            Ok(store) => (Some(Arc::new(store)), None),
             Err(error) => (None, Some(format!("Local database unavailable: {error}"))),
         };
         Rc::new(Self {
@@ -145,6 +149,7 @@ impl Controller {
             dirty_since: Cell::new(None),
             storage_notice,
             store,
+            workflow_progress: Arc::new(Mutex::new(WorkflowProgress::default())),
         })
     }
 
@@ -219,6 +224,118 @@ impl Controller {
         notice
     }
 
+    /// Run a saved workflow using the existing exclusive automation worker.
+    fn start_workflow(
+        &self,
+        workflow_id: &str,
+        repeat_count: u32,
+        max_duration_seconds: Option<u64>,
+    ) -> Option<String> {
+        if self.worker.borrow().is_some() {
+            return Some("Stop the current automation before starting a workflow.".into());
+        }
+
+        let Some(store) = self.store.as_ref().cloned() else {
+            return Some("The local workflow database is unavailable.".into());
+        };
+
+        let input: Box<dyn InputBackend + Send> = if self.simulate.get() {
+            Box::new(DryRunInput::quiet())
+        } else {
+            match NativeInput::new() {
+                Ok(input) => Box::new(input),
+                Err(error) => {
+                    self.simulate.set(true);
+                    return Some(format!("Real input unavailable: {error}"));
+                }
+            }
+        };
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let pause = Arc::new(PauseControl::new());
+        *self.pause.borrow_mut() = Some(Arc::clone(&pause));
+
+        let workflow_id = workflow_id.to_owned();
+        let max_duration = max_duration_seconds.map(Duration::from_secs);
+        let workflow_progress = Arc::clone(&self.workflow_progress);
+        {
+            let mut progress = workflow_progress.lock().unwrap_or_else(|e| e.into_inner());
+            *progress = WorkflowProgress {
+                status: "starting".into(),
+                total_repetitions: repeat_count.max(1),
+                current_action: "Starting workflow".into(),
+                ..WorkflowProgress::default()
+            };
+        }
+        let worker_stop = Arc::clone(&stop);
+        let worker_pause = Arc::clone(&pause);
+        let state = self.shared.clone();
+
+        {
+            let mut shared = state.lock().unwrap_or_else(|e| e.into_inner());
+            shared.running = true;
+            shared.error = None;
+        }
+
+        let handle = thread::spawn(move || {
+            #[cfg(target_os = "linux")]
+            let _activity_monitor = match ActivityMonitor::start(Arc::clone(&worker_pause)) {
+                Ok(monitor) => Some(monitor),
+                Err(error) => {
+                    eprintln!("Poltergeist: activity monitoring unavailable: {error}");
+                    None
+                }
+            };
+
+            let actions = poltergeist_core::ActionExecutor::new(input, Arc::clone(&worker_stop));
+            #[cfg(target_os = "linux")]
+            let mut engine = poltergeist_core::WorkflowEngine::new_with_accessibility_and_progress(
+                store,
+                actions,
+                worker_pause,
+                worker_stop,
+                Some(Arc::new(
+                    |application: &str, role: &str, name: &str, action: &str| {
+                        poltergeist_backends::accessibility::invoke_accessible_control(
+                            application,
+                            role,
+                            name,
+                            action,
+                        )
+                    },
+                )),
+                Arc::clone(&workflow_progress),
+            );
+
+            #[cfg(not(target_os = "linux"))]
+            let mut engine = poltergeist_core::WorkflowEngine::new_with_progress(
+                store,
+                actions,
+                worker_pause,
+                worker_stop,
+                Arc::clone(&workflow_progress),
+            );
+
+            let error = match engine.run_with_limits(&workflow_id, repeat_count, max_duration) {
+                Ok(result) if result.status == "completed" => None,
+                Ok(result) => Some(result.error.unwrap_or_else(|| {
+                    format!("Workflow {} {}.", result.workflow_id, result.status)
+                })),
+                Err(error) => Some(error.to_string()),
+            };
+
+            let mut shared = state.lock().unwrap_or_else(|e| e.into_inner());
+            shared.running = false;
+            if let Some(error) = error {
+                shared.error = Some(error);
+            }
+        });
+
+        *self.stop.borrow_mut() = Some(stop);
+        *self.worker.borrow_mut() = Some(handle);
+        None
+    }
+
     fn stop(&self) {
         if let Some(s) = self.stop.borrow_mut().take() {
             s.store(true, Ordering::Relaxed);
@@ -238,6 +355,13 @@ impl Controller {
         } else {
             pause.pause();
         }
+    }
+
+    fn is_paused(&self) -> bool {
+        self.pause
+            .borrow()
+            .as_ref()
+            .is_some_and(|pause| pause.is_paused())
     }
 
     /// Cleans up a worker that ended by itself (for example after an error).
@@ -591,23 +715,23 @@ fn launch_saved_application(
     application_id: &str,
     url: Option<&str>,
     toast: &adw::ToastOverlay,
-) {
+) -> bool {
     let Some(store) = ctl.store.as_ref() else {
         toast.add_toast(adw::Toast::new("Local storage is unavailable."));
-        return;
+        return false;
     };
 
     let application = match store.get_application(application_id) {
         Ok(Some(app)) if app.enabled => app,
         Ok(_) => {
-            toast.add_toast(adw::Toast::new("This application is not saved or enabled."));
-            return;
+            toast.add_toast(adw::Toast::new("Application is not saved or enabled."));
+            return false;
         }
         Err(error) => {
             toast.add_toast(adw::Toast::new(&format!(
                 "Could not load application: {error}"
             )));
-            return;
+            return false;
         }
     };
 
@@ -615,7 +739,7 @@ fn launch_saved_application(
         toast.add_toast(adw::Toast::new(
             "The saved application is not recognized as a browser.",
         ));
-        return;
+        return false;
     }
 
     let app_info = gio::AppInfo::all()
@@ -623,16 +747,17 @@ fn launch_saved_application(
         .find(|info| info.id().as_deref() == Some(application_id));
 
     let Some(app_info) = app_info else {
-        toast.add_toast(adw::Toast::new("This application is no longer installed."));
-        return;
+        toast.add_toast(adw::Toast::new("Application is no longer installed."));
+        return false;
     };
 
-    let launch_result = match url {
+    let result = match url {
         Some(address) => app_info.launch_uris(&[address], None::<&gio::AppLaunchContext>),
         None => app_info.launch(&[], None::<&gio::AppLaunchContext>),
     };
 
-    let (outcome, details) = match launch_result {
+    let launched = result.is_ok();
+    let (outcome, details) = match result {
         Ok(()) => (
             "success",
             "The operating system accepted the launch request.".to_string(),
@@ -661,9 +786,9 @@ fn launch_saved_application(
 
     if let Err(error) = store.create_application_activity(&activity) {
         toast.add_toast(adw::Toast::new(&format!(
-            "Launch request {outcome}, but history could not be saved: {error}"
+            "Launch request {outcome}; history could not be saved: {error}"
         )));
-    } else if outcome == "success" {
+    } else if launched {
         toast.add_toast(adw::Toast::new(&format!(
             "Launch request sent to {}.",
             application.name
@@ -674,6 +799,8 @@ fn launch_saved_application(
             application.name
         )));
     }
+
+    launched
 }
 
 fn refresh_saved_applications(
@@ -1668,11 +1795,1762 @@ fn build_ui(app: &adw::Application, start_minimized: bool) {
         diagnostics.append(&storage_expander);
     }
 
+    // -------------------------------------------------------------- WORKFLOWS
+    let workflows_page = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    workflows_page.set_margin_top(18);
+    workflows_page.set_margin_bottom(18);
+    workflows_page.set_margin_start(18);
+    workflows_page.set_margin_end(18);
+
+    let workflows_title = gtk::Label::new(Some("Desktop workflows"));
+    workflows_title.set_xalign(0.0);
+    workflows_title.add_css_class("title-2");
+    workflows_page.append(&workflows_title);
+
+    let workflows_hint = gtk::Label::new(Some(
+        "Build reusable desktop automations from mouse, keyboard, scrolling and wait actions.",
+    ));
+    workflows_hint.set_xalign(0.0);
+    workflows_hint.set_wrap(true);
+    workflows_hint.add_css_class("dim-label");
+    workflows_page.append(&workflows_hint);
+
+    // Live semantic accessibility recorder.
+    let accessibility_panel = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    accessibility_panel.set_margin_top(8);
+    accessibility_panel.set_margin_bottom(8);
+
+    let accessibility_title = gtk::Label::new(Some("Live accessibility events"));
+    accessibility_title.set_xalign(0.0);
+    accessibility_title.add_css_class("heading");
+    accessibility_panel.append(&accessibility_title);
+
+    let accessibility_hint = gtk::Label::new(Some(
+        "Captures accessible controls and their state changes. It does not click controls or record typed text.",
+    ));
+    accessibility_hint.set_xalign(0.0);
+    accessibility_hint.set_wrap(true);
+    accessibility_panel.append(&accessibility_hint);
+
+    let accessibility_controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let accessibility_start = gtk::Button::with_label("Start accessibility recording");
+    let accessibility_stop = gtk::Button::with_label("Stop");
+    accessibility_stop.set_sensitive(false);
+    accessibility_controls.append(&accessibility_start);
+    accessibility_controls.append(&accessibility_stop);
+    accessibility_panel.append(&accessibility_controls);
+
+    let accessibility_status = gtk::Label::new(Some("Accessibility recording is stopped."));
+    accessibility_status.set_xalign(0.0);
+    accessibility_panel.append(&accessibility_status);
+
+    let accessibility_log = gtk::Label::new(Some("No accessibility events captured yet."));
+    accessibility_log.set_xalign(0.0);
+    accessibility_log.set_yalign(0.0);
+    accessibility_log.set_wrap(true);
+    accessibility_log.set_selectable(true);
+
+    let accessibility_scroll = gtk::ScrolledWindow::new();
+    accessibility_scroll.set_min_content_height(150);
+    accessibility_scroll.set_max_content_height(240);
+    accessibility_scroll.set_child(Some(&accessibility_log));
+    accessibility_panel.append(&accessibility_scroll);
+
+    let accessibility_recorder = Rc::new(RefCell::new(None::<AccessibilityRecorder>));
+
+    let (accessibility_tx, accessibility_rx) =
+        std::sync::mpsc::channel::<RecordedAccessibilityEvent>();
+
+    {
+        let recorder = Rc::clone(&accessibility_recorder);
+        let start = accessibility_start.clone();
+        let stop = accessibility_stop.clone();
+        let status = accessibility_status.clone();
+        let tx = accessibility_tx.clone();
+
+        accessibility_start.connect_clicked(move |_| {
+            if recorder.borrow().is_some() {
+                return;
+            }
+
+            let sender = tx.clone();
+            match AccessibilityRecorder::start(move |event| {
+                let _ = sender.send(event);
+            }) {
+                Ok(instance) => {
+                    *recorder.borrow_mut() = Some(instance);
+                    start.set_sensitive(false);
+                    stop.set_sensitive(true);
+                    status.set_text("Listening for accessibility events…");
+                }
+                Err(error) => {
+                    status.set_text(&format!("Could not start: {error}"));
+                }
+            }
+        });
+    }
+
+    {
+        let recorder = Rc::clone(&accessibility_recorder);
+        let start = accessibility_start.clone();
+        let stop = accessibility_stop.clone();
+        let status = accessibility_status.clone();
+
+        accessibility_stop.connect_clicked(move |_| {
+            recorder.borrow_mut().take();
+            start.set_sensitive(true);
+            stop.set_sensitive(false);
+            status.set_text("Accessibility recording stopped.");
+        });
+    }
+
+    {
+        let log = accessibility_log.clone();
+        let lines = Rc::new(RefCell::new(Vec::<String>::new()));
+
+        glib::timeout_add_local(Duration::from_millis(100), move || {
+            let mut changed = false;
+
+            while let Ok(event) = accessibility_rx.try_recv() {
+                let bounds = event
+                    .bounds
+                    .map(|(x, y, width, height)| format!(" at [{x}, {y}, {width}x{height}]"))
+                    .unwrap_or_default();
+
+                let line = format!(
+                    "{} {} — {} ({}){}",
+                    if event.enabled { "+" } else { "-" },
+                    event.state,
+                    if event.name.is_empty() {
+                        "<unnamed control>"
+                    } else {
+                        &event.name
+                    },
+                    event.role,
+                    bounds,
+                );
+
+                let mut entries = lines.borrow_mut();
+                entries.push(line);
+                if entries.len() > 80 {
+                    let excess = entries.len() - 80;
+                    entries.drain(0..excess);
+                }
+                changed = true;
+            }
+
+            if changed {
+                let entries = lines.borrow();
+                log.set_text(&entries.join("\n"));
+            }
+
+            glib::ControlFlow::Continue
+        });
+    }
+
+    workflows_page.append(&accessibility_panel);
+
+    let workflow_selector = gtk::ComboBoxText::new();
+    workflow_selector.set_hexpand(true);
+
+    // ------------------------------------------------------ VISUAL WORKFLOW RECORDER
+    #[cfg(target_os = "linux")]
+    {
+        #[derive(Clone)]
+        enum TrainingEvent {
+            Mouse(RecordedMouseEvent, Instant),
+            Accessibility(RecordedAccessibilityEvent, Instant),
+        }
+
+        let recorder_panel = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let recorder_title = gtk::Label::new(Some("Visual workflow training"));
+        recorder_title.set_xalign(0.0);
+        recorder_title.add_css_class("heading");
+        recorder_panel.append(&recorder_title);
+
+        let recorder_hint = gtk::Label::new(Some(
+            "Record mouse movement, clicks, scrolling and keyboard presses in order. \
+             Accessibility controls are shown separately. Individual key presses are recorded, \
+             so do not type passwords or sensitive information while recording.",
+        ));
+        recorder_hint.set_xalign(0.0);
+        recorder_hint.set_wrap(true);
+        recorder_hint.add_css_class("dim-label");
+        recorder_panel.append(&recorder_hint);
+
+        let recorder_start = gtk::Button::with_label("Start recording");
+        recorder_start.add_css_class("suggested-action");
+
+        let recorder_stop = gtk::Button::with_label("Stop recording");
+        recorder_stop.set_sensitive(false);
+
+        let recorder_controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        recorder_controls.append(&recorder_start);
+        recorder_controls.append(&recorder_stop);
+        recorder_panel.append(&recorder_controls);
+
+        // Live desktop preview. Capture is independent of input recording.
+        let preview_controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let preview_start = gtk::Button::with_label("Start screen preview");
+        preview_start.add_css_class("suggested-action");
+        let preview_stop = gtk::Button::with_label("Stop preview");
+        preview_stop.set_sensitive(false);
+        preview_controls.append(&preview_start);
+        preview_controls.append(&preview_stop);
+        recorder_panel.append(&preview_controls);
+
+        let preview_status = gtk::Label::new(Some(
+            "Screen preview stopped. Starting it will request screen-sharing permission.",
+        ));
+        preview_status.set_xalign(0.0);
+        preview_status.set_wrap(true);
+        recorder_panel.append(&preview_status);
+
+        let preview_picture = gtk::Picture::new();
+        preview_picture.set_can_shrink(true);
+        preview_picture.set_size_request(640, 360);
+        preview_picture.set_hexpand(true);
+
+        let preview_frame = gtk::Frame::new(Some("Live desktop"));
+        preview_frame.set_child(Some(&preview_picture));
+        recorder_panel.append(&preview_frame);
+
+        let save_recording_button = gtk::Button::with_label("Save recording to selected workflow");
+        save_recording_button.set_sensitive(false);
+        recorder_panel.append(&save_recording_button);
+
+        let recorder_status = gtk::Label::new(Some("Recorder stopped · 0 interactions"));
+        recorder_status.set_xalign(0.0);
+        recorder_panel.append(&recorder_status);
+
+        let recorder_log = gtk::Label::new(Some("No recorded interactions yet."));
+        recorder_log.set_xalign(0.0);
+        recorder_log.set_yalign(0.0);
+        recorder_log.set_wrap(true);
+        recorder_log.set_selectable(true);
+
+        let recorder_scroll = gtk::ScrolledWindow::new();
+        recorder_scroll.set_min_content_height(150);
+        recorder_scroll.set_max_content_height(260);
+        recorder_scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
+        recorder_scroll.set_child(Some(&recorder_log));
+
+        let recorder_frame = gtk::Frame::new(Some("Ordered interaction timeline"));
+        recorder_frame.set_child(Some(&recorder_scroll));
+        recorder_panel.append(&recorder_frame);
+        workflows_page.append(&recorder_panel);
+
+        let active_mouse: Rc<RefCell<Option<MouseRecorder>>> = Rc::new(RefCell::new(None));
+        let active_accessibility: Rc<RefCell<Option<AccessibilityRecorder>>> =
+            Rc::new(RefCell::new(None));
+        let active_capture: Rc<
+            RefCell<Option<poltergeist_backends::screen_capture::ScreenCapture>>,
+        > = Rc::new(RefCell::new(None));
+
+        {
+            let capture = active_capture.clone();
+            let start = preview_start.clone();
+            let stop = preview_stop.clone();
+            let status = preview_status.clone();
+            let picture = preview_picture.clone();
+            let toast = toasts.clone();
+
+            preview_start.connect_clicked(move |_| {
+                if capture.borrow().is_some() {
+                    return;
+                }
+
+                let dialog = gtk::Dialog::builder()
+                    .title("Choose an application to train")
+                    .modal(true)
+                    .default_width(480)
+                    .build();
+
+                dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+                dialog.add_button("Launch and preview", gtk::ResponseType::Accept);
+
+                let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
+                content.set_margin_top(16);
+                content.set_margin_bottom(16);
+                content.set_margin_start(16);
+                content.set_margin_end(16);
+
+                let app_label = gtk::Label::new(Some("Choose an application"));
+                app_label.set_xalign(0.0);
+                content.append(&app_label);
+
+                let app_dropdown = gtk::ComboBoxText::new();
+                app_dropdown.set_hexpand(true);
+
+                let mut apps = gio::AppInfo::all();
+                apps.sort_by_key(|app| app.display_name().to_lowercase());
+
+                for app in apps {
+                    if !app.should_show() {
+                        continue;
+                    }
+
+                    let Some(id) = app.id() else {
+                        continue;
+                    };
+
+                    let name = app.display_name();
+                    if !name.trim().is_empty() {
+                        app_dropdown.append(Some(id.as_str()), &name);
+                    }
+                }
+
+                app_dropdown.set_active(Some(0));
+                content.append(&app_dropdown);
+
+                let url_label = gtk::Label::new(Some(
+                    "Website URL (optional)",
+                ));
+                url_label.set_xalign(0.0);
+                content.append(&url_label);
+
+                let url_entry = gtk::Entry::new();
+                url_entry.set_placeholder_text(Some("https://example.com"));
+                url_entry.set_input_purpose(gtk::InputPurpose::Url);
+                content.append(&url_entry);
+
+                let hint = gtk::Label::new(Some(
+                    "Choose an application, or enter a website address to open in it. Poltergeist will then request screen-sharing permission.",
+                ));
+                hint.set_wrap(true);
+                hint.set_xalign(0.0);
+                hint.add_css_class("dim-label");
+                content.append(&hint);
+
+                dialog.content_area().append(&content);
+
+                let capture = capture.clone();
+                let start = start.clone();
+                let stop = stop.clone();
+                let status = status.clone();
+                let picture = picture.clone();
+                let toast = toast.clone();
+
+                dialog.connect_response(move |dialog, response| {
+                    if response != gtk::ResponseType::Accept {
+                        dialog.close();
+                        return;
+                    }
+
+                    let Some(application_id) = app_dropdown.active_id() else {
+                        toast.add_toast(adw::Toast::new(
+                            "Choose an installed application first.",
+                        ));
+                        return;
+                    };
+
+                    let Some(application) = gio::AppInfo::all()
+                        .into_iter()
+                        .find(|app| {
+                            app.id().as_deref() == Some(application_id.as_str())
+                        })
+                    else {
+                        toast.add_toast(adw::Toast::new(
+                            "The selected application is no longer available.",
+                        ));
+                        return;
+                    };
+
+                    let address = url_entry.text().trim().to_string();
+
+                    if !address.is_empty()
+                        && !(address.starts_with("https://")
+                            || address.starts_with("http://"))
+                    {
+                        toast.add_toast(adw::Toast::new(
+                            "Enter a complete URL beginning with http:// or https://.",
+                        ));
+                        return;
+                    }
+
+                    let launch_result = if address.is_empty() {
+                        application.launch(
+                            &[],
+                            None::<&gio::AppLaunchContext>,
+                        )
+                    } else {
+                        application.launch_uris(
+                            &[address.as_str()],
+                            None::<&gio::AppLaunchContext>,
+                        )
+                    };
+
+                    if let Err(error) = launch_result {
+                        toast.add_toast(adw::Toast::new(
+                            &format!("Could not launch application: {error}"),
+                        ));
+                        return;
+                    }
+
+                    dialog.close();
+
+                    let windows =
+                        poltergeist_backends::screen_capture::available_windows()
+                            .unwrap_or_default();
+
+                    if windows.is_empty() {
+                        picture.set_paintable(gtk::gdk::Paintable::NONE);
+                        status.set_text("Requesting desktop screen-sharing permission...");
+                        start.set_sensitive(false);
+
+                        *capture.borrow_mut() =
+                            Some(poltergeist_backends::screen_capture::ScreenCapture::start());
+
+                        stop.set_sensitive(true);
+                        toast.add_toast(adw::Toast::new(
+                            "Application launched. Choose a screen in the system sharing dialog.",
+                        ));
+                        return;
+                    }
+
+                    let window_dialog = gtk::Dialog::builder()
+                        .title("Choose a window to train")
+                        .modal(true)
+                        .default_width(460)
+                        .build();
+
+                    window_dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+                    window_dialog.add_button("Start preview", gtk::ResponseType::Accept);
+
+                    let window_content =
+                        gtk::Box::new(gtk::Orientation::Vertical, 10);
+                    window_content.set_margin_top(16);
+                    window_content.set_margin_bottom(16);
+                    window_content.set_margin_start(16);
+                    window_content.set_margin_end(16);
+
+                    let window_label =
+                        gtk::Label::new(Some("Available application windows"));
+                    window_label.set_xalign(0.0);
+                    window_content.append(&window_label);
+
+                    let windows = Rc::new(RefCell::new(windows));
+                    let window_dropdown = gtk::ComboBoxText::new();
+                    window_dropdown.set_hexpand(true);
+
+                    for (index, window) in windows.borrow().iter().enumerate() {
+                        let title = if let Some(app) = &window.app_name {
+                            format!("{} — {}", app, window.title)
+                        } else {
+                            window.title.clone()
+                        };
+
+                        window_dropdown.append(Some(&index.to_string()), &title);
+                    }
+
+                    window_dropdown.set_active(Some(0));
+                    window_content.append(&window_dropdown);
+
+                    let refresh_windows = gtk::Button::with_label("Refresh windows");
+                    {
+                        let windows = windows.clone();
+                        let dropdown = window_dropdown.clone();
+
+                        refresh_windows.connect_clicked(move |_| {
+                            match poltergeist_backends::screen_capture::available_windows() {
+                                Ok(updated) => {
+                                    dropdown.remove_all();
+
+                                    for (index, window) in updated.iter().enumerate() {
+                                        let title = if let Some(app) = &window.app_name {
+                                            format!("{} — {}", app, window.title)
+                                        } else {
+                                            window.title.clone()
+                                        };
+
+                                        dropdown.append(
+                                            Some(&index.to_string()),
+                                            &title,
+                                        );
+                                    }
+
+                                    dropdown.set_active(
+                                        if updated.is_empty() { None } else { Some(0) },
+                                    );
+
+                                    let count = updated.len();
+                                    *windows.borrow_mut() = updated;
+
+                                    eprintln!(
+                                        "Poltergeist: refreshed window list ({count} windows)"
+                                    );
+                                }
+                                Err(error) => {
+                                    eprintln!(
+                                        "Poltergeist: window enumeration failed: {error}"
+                                    );
+                                }
+                            }
+                        });
+                    }
+                    window_content.append(&refresh_windows);
+
+                    let window_hint = gtk::Label::new(Some(
+                        "If the application window is not listed, cancel and use the desktop screen-sharing picker instead.",
+                    ));
+                    window_hint.set_wrap(true);
+                    window_hint.set_xalign(0.0);
+                    window_hint.add_css_class("dim-label");
+                    window_content.append(&window_hint);
+
+                    window_dialog.content_area().append(&window_content);
+
+                    let capture = capture.clone();
+                    let start = start.clone();
+                    let stop = stop.clone();
+                    let status = status.clone();
+                    let picture = picture.clone();
+                    let toast = toast.clone();
+
+                    window_dialog.connect_response(move |window_dialog, response| {
+                        if response != gtk::ResponseType::Accept {
+                            window_dialog.close();
+                            return;
+                        }
+
+                        let Some(index) = window_dropdown
+                            .active_id()
+                            .and_then(|value| value.parse::<usize>().ok())
+                        else {
+                            toast.add_toast(adw::Toast::new(
+                                "Select an application window first.",
+                            ));
+                            return;
+                        };
+
+                        let selected_window = windows.borrow().get(index).cloned();
+                        let Some(window) = selected_window else {
+                            toast.add_toast(adw::Toast::new(
+                                "The selected window is no longer available.",
+                            ));
+                            return;
+                        };
+
+                        picture.set_paintable(gtk::gdk::Paintable::NONE);
+                        status.set_text(&format!(
+                            "Starting preview: {}",
+                            window.title
+                        ));
+                        start.set_sensitive(false);
+
+                        *capture.borrow_mut() =
+                            Some(
+                                poltergeist_backends::screen_capture::ScreenCapture
+                                    ::start_window(window.id.clone()),
+                            );
+
+                        stop.set_sensitive(true);
+                        window_dialog.close();
+
+                        toast.add_toast(adw::Toast::new(
+                            "Starting capture of the selected application window.",
+                        ));
+                    });
+
+                    window_dialog.present();
+                });
+
+                dialog.present();
+            });
+        }
+
+        {
+            let capture = active_capture.clone();
+            let start = preview_start.clone();
+            let stop = preview_stop.clone();
+            let status = preview_status.clone();
+            let picture = preview_picture.clone();
+
+            preview_stop.connect_clicked(move |_| {
+                if let Some(mut instance) = capture.borrow_mut().take() {
+                    instance.stop();
+                }
+
+                picture.set_paintable(gtk::gdk::Paintable::NONE);
+                status.set_text("Screen preview stopped.");
+                start.set_sensitive(true);
+                stop.set_sensitive(false);
+            });
+        }
+
+        {
+            let capture = active_capture.clone();
+            let picture = preview_picture.clone();
+            let status = preview_status.clone();
+            let start = preview_start.clone();
+            let stop = preview_stop.clone();
+
+            glib::timeout_add_local(Duration::from_millis(33), move || {
+                let mut capture_ref = capture.borrow_mut();
+                let Some(instance) = capture_ref.as_ref() else {
+                    return glib::ControlFlow::Continue;
+                };
+
+                if let Some(error) = instance.error() {
+                    status.set_text(&format!("Screen capture stopped: {error}"));
+                    if let Some(mut instance) = capture_ref.take() {
+                        instance.stop();
+                    }
+                    picture.set_paintable(gtk::gdk::Paintable::NONE);
+                    start.set_sensitive(true);
+                    stop.set_sensitive(false);
+                    return glib::ControlFlow::Continue;
+                }
+
+                if let Some(frame) = instance.latest_frame() {
+                    let bytes = glib::Bytes::from_owned(frame.pixels);
+                    let texture = gtk::gdk::MemoryTexture::new(
+                        frame.width as i32,
+                        frame.height as i32,
+                        gtk::gdk::MemoryFormat::B8g8r8a8,
+                        &bytes,
+                        frame.stride,
+                    );
+
+                    picture.set_paintable(Some(&texture));
+                    status.set_text(&format!(
+                        "Live screen · {} × {} · PipeWire",
+                        frame.width, frame.height,
+                    ));
+                }
+
+                glib::ControlFlow::Continue
+            });
+        }
+
+        let (event_sender, event_receiver) = std::sync::mpsc::channel::<TrainingEvent>();
+        let event_receiver = Rc::new(RefCell::new(event_receiver));
+        let recorded_events: Rc<RefCell<Vec<TrainingEvent>>> = Rc::new(RefCell::new(Vec::new()));
+
+        {
+            let mouse = active_mouse.clone();
+            let accessibility = active_accessibility.clone();
+            let start_button = recorder_start.clone();
+            let stop_button = recorder_stop.clone();
+            let status = recorder_status.clone();
+            let log = recorder_log.clone();
+            let sender = event_sender.clone();
+            let toast = toasts.clone();
+            let events = recorded_events.clone();
+            let save_button = save_recording_button.clone();
+
+            recorder_start.connect_clicked(move |_| {
+                if mouse.borrow().is_some() || accessibility.borrow().is_some() {
+                    return;
+                }
+
+                // Each recording starts a fresh sequence; never append stale events.
+                events.borrow_mut().clear();
+                save_button.set_sensitive(false);
+                status.set_text("Starting recording...");
+                log.set_text("Starting physical input and accessibility recording...");
+
+                let mouse_sender = sender.clone();
+                let mouse_callback = Arc::new(move |event| {
+                    let _ = mouse_sender.send(TrainingEvent::Mouse(event, Instant::now()));
+                });
+
+                match MouseRecorder::start(mouse_callback) {
+                    Ok(instance) => {
+                        *mouse.borrow_mut() = Some(instance);
+                    }
+                    Err(error) => {
+                        log.set_text("Mouse recorder could not start.");
+                        toast.add_toast(adw::Toast::new(&format!(
+                            "Could not start mouse recording: {error}"
+                        )));
+                        return;
+                    }
+                }
+
+                let accessibility_sender = sender.clone();
+
+                match AccessibilityRecorder::start(move |event| {
+                    let _ = accessibility_sender
+                        .send(TrainingEvent::Accessibility(event, Instant::now()));
+                }) {
+                    Ok(instance) => {
+                        *accessibility.borrow_mut() = Some(instance);
+                        start_button.set_sensitive(false);
+                        stop_button.set_sensitive(true);
+                        save_button.set_sensitive(false);
+                        status.set_text("Recording · 0 interactions");
+                        log.set_text(
+                            "Recording physical clicks and accessibility events...\n\
+                             Perform your complete sequence: click, navigate back, \
+                             open another control, and continue.",
+                        );
+                        toast.add_toast(adw::Toast::new("Visual workflow recording started."));
+                    }
+                    Err(error) => {
+                        if let Some(mut instance) = mouse.borrow_mut().take() {
+                            instance.stop();
+                        }
+
+                        log.set_text("Accessibility recorder could not start.");
+                        toast.add_toast(adw::Toast::new(&format!(
+                            "Could not start accessibility recording: {error}"
+                        )));
+                    }
+                }
+            });
+        }
+
+        {
+            let mouse = active_mouse.clone();
+            let accessibility = active_accessibility.clone();
+            let start_button = recorder_start.clone();
+            let stop_button = recorder_stop.clone();
+            let status = recorder_status.clone();
+            let toast = toasts.clone();
+            let save_button = save_recording_button.clone();
+
+            recorder_stop.connect_clicked(move |_| {
+                if let Some(mut instance) = mouse.borrow_mut().take() {
+                    instance.stop();
+                }
+
+                if let Some(mut instance) = accessibility.borrow_mut().take() {
+                    instance.stop();
+                }
+
+                start_button.set_sensitive(true);
+                stop_button.set_sensitive(false);
+                save_button.set_sensitive(true);
+                status.set_text("Recorder stopped");
+                toast.add_toast(adw::Toast::new("Visual workflow recording stopped."));
+            });
+        }
+
+        {
+            let events = recorded_events.clone();
+            let selector = workflow_selector.clone();
+            let store = ctl.store.clone();
+            let toast = toasts.clone();
+
+            save_recording_button.connect_clicked(move |_| {
+                let Some(store) = store.as_ref() else {
+                    toast.add_toast(adw::Toast::new("Local workflow storage is unavailable."));
+                    return;
+                };
+
+                let Some(workflow_id) = selector.active_id() else {
+                    toast.add_toast(adw::Toast::new(
+                        "Select a workflow before saving the recording.",
+                    ));
+                    return;
+                };
+
+                // Save physical mouse events in their original observed order.
+                // Accessibility events remain available in the timeline but are
+                // not converted into additional clicks, avoiding duplicate actions.
+                let recorded = events.borrow();
+                let mut drafts: Vec<(u64, String, serde_json::Value)> = Vec::new();
+
+                for event in recorded.iter() {
+                    let TrainingEvent::Mouse(mouse_event, _) = event else {
+                        continue;
+                    };
+
+                    match mouse_event {
+                        RecordedMouseEvent::Move { dx, dy, elapsed_ms } => {
+                            if *dx != 0 || *dy != 0 {
+                                drafts.push((
+                                    *elapsed_ms,
+                                    "move_cursor_relative".into(),
+                                    serde_json::json!({
+                                        "dx": dx,
+                                        "dy": dy
+                                    }),
+                                ));
+                            }
+                        }
+                        RecordedMouseEvent::Click { button, elapsed_ms } => {
+                            if !["left", "right", "middle"].contains(&button.as_str()) {
+                                continue;
+                            }
+
+                            drafts.push((
+                                *elapsed_ms,
+                                "click".into(),
+                                serde_json::json!({
+                                    "button": button
+                                }),
+                            ));
+                        }
+                        RecordedMouseEvent::Scroll {
+                            horizontal,
+                            vertical,
+                            elapsed_ms,
+                        } => {
+                            if *horizontal != 0 || *vertical != 0 {
+                                drafts.push((
+                                    *elapsed_ms,
+                                    "scroll".into(),
+                                    serde_json::json!({
+                                        "horizontal": horizontal,
+                                        "vertical": vertical
+                                    }),
+                                ));
+                            }
+                        }
+                        RecordedMouseEvent::Key { key, elapsed_ms } => {
+                            drafts.push((
+                                *elapsed_ms,
+                                "key_tap".into(),
+                                serde_json::json!({
+                                    "key": key
+                                }),
+                            ));
+                        }
+                        RecordedMouseEvent::KeyCombo { keys, elapsed_ms } => {
+                            drafts.push((
+                                *elapsed_ms,
+                                "key_combo".into(),
+                                serde_json::json!({
+                                    "keys": keys
+                                }),
+                            ));
+                        }
+                    }
+                }
+
+                if drafts.is_empty() {
+                    toast.add_toast(adw::Toast::new(
+                        "No supported mouse, scroll or keyboard actions were recorded.",
+                    ));
+                    return;
+                }
+
+                let existing = match store.list_workflow_steps(workflow_id.as_str()) {
+                    Ok(steps) => steps,
+                    Err(error) => {
+                        toast.add_toast(adw::Toast::new(&format!(
+                            "Could not load workflow steps: {error}"
+                        )));
+                        return;
+                    }
+                };
+
+                let mut position = existing
+                    .iter()
+                    .map(|step| step.position)
+                    .max()
+                    .unwrap_or(-1)
+                    + 1;
+
+                let timestamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos();
+
+                let mut previous_elapsed = 0u64;
+                let mut saved = 0usize;
+                let mut failed = false;
+
+                for (index, (elapsed_ms, action_type, parameters)) in drafts.iter().enumerate() {
+                    // Store the time between successive recorded events as a
+                    // workflow wait step. Large waits are supported by the engine.
+                    let delay = elapsed_ms.saturating_sub(previous_elapsed);
+                    if delay > 0 {
+                        let wait_step = poltergeist_core::storage::WorkflowStep {
+                            id: format!("recorded-{timestamp}-{index}-wait"),
+                            workflow_id: workflow_id.to_string(),
+                            position,
+                            action_type: "wait".into(),
+                            parameters_json: serde_json::json!({
+                                "milliseconds": delay.min(i32::MAX as u64)
+                            })
+                            .to_string(),
+                            created_at: timestamp.to_string(),
+                        };
+
+                        if let Err(error) = store.create_workflow_step(&wait_step) {
+                            toast.add_toast(adw::Toast::new(&format!(
+                                "Saved {saved} actions before an error: {error}"
+                            )));
+                            failed = true;
+                            break;
+                        }
+                        position += 1;
+                    }
+
+                    let step = poltergeist_core::storage::WorkflowStep {
+                        id: format!("recorded-{timestamp}-{index}-action"),
+                        workflow_id: workflow_id.to_string(),
+                        position,
+                        action_type: action_type.clone(),
+                        parameters_json: parameters.to_string(),
+                        created_at: timestamp.to_string(),
+                    };
+
+                    match store.create_workflow_step(&step) {
+                        Ok(()) => {
+                            saved += 1;
+                            position += 1;
+                        }
+                        Err(error) => {
+                            toast.add_toast(adw::Toast::new(&format!(
+                                "Saved {saved} actions before an error: {error}"
+                            )));
+                            failed = true;
+                            break;
+                        }
+                    }
+
+                    previous_elapsed = *elapsed_ms;
+                }
+
+                if !failed {
+                    toast.add_toast(adw::Toast::new(&format!(
+                        "Saved {saved} recorded actions, including mouse, keyboard, scrolling and timing."
+                    )));
+                }
+            });
+        }
+
+        {
+            let receiver = event_receiver.clone();
+            let recorded_events = recorded_events.clone();
+            let status = recorder_status.clone();
+            let log = recorder_log.clone();
+            let mut lines: Vec<String> = Vec::new();
+            let mut count: u64 = 0;
+
+            glib::timeout_add_local(Duration::from_millis(50), move || {
+                let mut changed = false;
+
+                for event in receiver.borrow().try_iter() {
+                    recorded_events.borrow_mut().push(event.clone());
+
+                    let line = match event {
+                        TrainingEvent::Mouse(RecordedMouseEvent::Move { .. }, _) => {
+                            // Movement is deliberately omitted from the interaction
+                            // timeline so it cannot bury the actual button clicks.
+                            continue;
+                        }
+                        TrainingEvent::Mouse(
+                            RecordedMouseEvent::Click { button, elapsed_ms },
+                            _,
+                        ) => {
+                            format!("PHYSICAL CLICK · {elapsed_ms} ms · {button} button")
+                        }
+                        TrainingEvent::Mouse(
+                            RecordedMouseEvent::Scroll {
+                                horizontal,
+                                vertical,
+                                elapsed_ms,
+                            },
+                            _,
+                        ) => {
+                            format!(
+                                "SCROLL · {elapsed_ms} ms · horizontal {horizontal} · vertical {vertical}"
+                            )
+                        }
+                        TrainingEvent::Mouse(RecordedMouseEvent::Key { key, elapsed_ms }, _) => {
+                            format!("KEY PRESS · {elapsed_ms} ms · {key}")
+                        }
+                        TrainingEvent::Mouse(
+                            RecordedMouseEvent::KeyCombo { keys, elapsed_ms },
+                            _,
+                        ) => {
+                            format!("KEY SHORTCUT · {elapsed_ms} ms · {}", keys.join(" + "))
+                        }
+                        TrainingEvent::Accessibility(event, _) => {
+                            let control_name = if event.name.trim().is_empty() {
+                                "(unnamed control)"
+                            } else {
+                                event.name.as_str()
+                            };
+
+                            let bounds = event
+                                .bounds
+                                .map(|(x, y, width, height)| {
+                                    format!(" · screen bounds ({x}, {y}, {width}, {height})")
+                                })
+                                .unwrap_or_default();
+
+                            format!(
+                                "CONTROL EVENT · {} · {} · {} · {} · {} · actions: {}{}",
+                                event.application,
+                                event.role,
+                                control_name,
+                                event.state,
+                                if event.enabled { "enabled" } else { "disabled" },
+                                if event.action_names.is_empty() {
+                                    "none".to_string()
+                                } else {
+                                    event.action_names.join(", ")
+                                },
+                                bounds,
+                            )
+                        }
+                    };
+
+                    count += 1;
+                    changed = true;
+                    lines.push(format!("{count}. {line}"));
+
+                    if lines.len() > 100 {
+                        lines.remove(0);
+                    }
+                }
+
+                if changed {
+                    status.set_text(&format!("Recording · {count} interactions observed"));
+                    log.set_text(&lines.join("\n"));
+                }
+
+                glib::ControlFlow::Continue
+            });
+        }
+    }
+
+    let launch_target_selector = gtk::ComboBoxText::new();
+    launch_target_selector.set_hexpand(true);
+    launch_target_selector.append(Some("none"), "Do not launch an application");
+    launch_target_selector.set_active_id(Some("none"));
+
+    let launch_target_label = gtk::Label::new(Some("Launch before running workflow"));
+    launch_target_label.set_xalign(0.0);
+    launch_target_label.add_css_class("heading");
+    workflows_page.append(&launch_target_label);
+    workflows_page.append(&launch_target_selector);
+
+    let workflow_name = gtk::Entry::new();
+    workflow_name.set_placeholder_text(Some("New workflow name"));
+    workflow_name.set_hexpand(true);
+
+    let workflow_description = gtk::Entry::new();
+    workflow_description.set_placeholder_text(Some("Description (optional)"));
+    workflow_description.set_hexpand(true);
+
+    let create_workflow_button = gtk::Button::with_label("Create workflow");
+    create_workflow_button.add_css_class("suggested-action");
+
+    let create_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    create_row.append(&workflow_name);
+    create_row.append(&create_workflow_button);
+    workflows_page.append(&create_row);
+    workflows_page.append(&workflow_description);
+    workflows_page.append(&workflow_selector);
+
+    let recording_instructions = gtk::Label::new(Some(
+        "Create workflows by recording your actions above. No manual action descriptions are needed.",
+    ));
+    recording_instructions.set_xalign(0.0);
+    recording_instructions.set_wrap(true);
+    recording_instructions.add_css_class("dim-label");
+    workflows_page.append(&recording_instructions);
+
+    let repeat_count_label = gtk::Label::new(Some("Repeat count"));
+    let repeat_count_spin = gtk::SpinButton::with_range(1.0, 1000.0, 1.0);
+    repeat_count_spin.set_value(1.0);
+    repeat_count_spin.set_numeric(true);
+
+    let duration_label = gtk::Label::new(Some("Maximum minutes (0 = unlimited)"));
+    let duration_spin = gtk::SpinButton::with_range(0.0, 1440.0, 1.0);
+    duration_spin.set_value(0.0);
+    duration_spin.set_numeric(true);
+
+    let repeat_help = gtk::Label::new(Some(
+        "The duration limit includes pauses. The current repetition always finishes before the next one is skipped.",
+    ));
+    repeat_help.set_xalign(0.0);
+    repeat_help.set_wrap(true);
+    repeat_help.add_css_class("dim-label");
+
+    let run_workflow_button = gtk::Button::with_label("Run workflow");
+    run_workflow_button.add_css_class("suggested-action");
+    let workflow_pause_button = gtk::Button::with_label("Pause");
+    let workflow_stop_button = gtk::Button::with_label("Stop workflow");
+
+    let toggle_workflow_button = gtk::Button::with_label("Enable / Disable");
+    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    controls.append(&repeat_count_label);
+    controls.append(&repeat_count_spin);
+    controls.append(&duration_label);
+    controls.append(&duration_spin);
+    controls.append(&run_workflow_button);
+    controls.append(&workflow_pause_button);
+    controls.append(&workflow_stop_button);
+    controls.append(&toggle_workflow_button);
+    workflows_page.append(&controls);
+    workflows_page.append(&repeat_help);
+
+    {
+        let controller = Rc::clone(&ctl);
+        workflow_pause_button.connect_clicked(move |_| {
+            controller.toggle_pause();
+        });
+    }
+    {
+        let controller = Rc::clone(&ctl);
+        workflow_stop_button.connect_clicked(move |_| {
+            controller.stop();
+        });
+    }
+
+    let workflow_progress_bar = gtk::ProgressBar::new();
+    workflow_progress_bar.set_show_text(true);
+    workflow_progress_bar.set_text(Some("Waiting for workflow"));
+    workflow_progress_bar.set_hexpand(true);
+
+    let workflow_progress_label = gtk::Label::new(Some("No workflow running."));
+    workflow_progress_label.set_xalign(0.0);
+    workflow_progress_label.set_wrap(true);
+    workflow_progress_label.set_selectable(true);
+
+    let workflow_action_label = gtk::Label::new(Some(""));
+    workflow_action_label.set_xalign(0.0);
+    workflow_action_label.set_wrap(true);
+    workflow_action_label.add_css_class("dim-label");
+
+    let progress_frame = gtk::Frame::new(Some("Live workflow progress"));
+    let progress_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    progress_box.set_margin_top(8);
+    progress_box.set_margin_bottom(8);
+    progress_box.set_margin_start(8);
+    progress_box.set_margin_end(8);
+    progress_box.append(&workflow_progress_bar);
+    progress_box.append(&workflow_progress_label);
+    progress_box.append(&workflow_action_label);
+    progress_frame.set_child(Some(&progress_box));
+    workflows_page.append(&progress_frame);
+
+    let workflow_steps_label = gtk::Label::new(Some("Select a workflow to see its steps."));
+    workflow_steps_label.set_xalign(0.0);
+    workflow_steps_label.set_yalign(0.0);
+    workflow_steps_label.set_wrap(true);
+    workflow_steps_label.set_selectable(true);
+
+    let steps_frame = gtk::Frame::new(Some("Workflow steps"));
+    steps_frame.set_child(Some(&workflow_steps_label));
+    workflows_page.append(&steps_frame);
+
+    let step_selector = gtk::ComboBoxText::new();
+    step_selector.set_hexpand(true);
+    let step_edit_controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let step_up_button = gtk::Button::with_label("Move Up");
+    let step_down_button = gtk::Button::with_label("Move Down");
+    let step_delete_button = gtk::Button::with_label("Delete Step");
+    step_delete_button.add_css_class("destructive-action");
+    step_edit_controls.append(&step_selector);
+    step_edit_controls.append(&step_up_button);
+    step_edit_controls.append(&step_down_button);
+    step_edit_controls.append(&step_delete_button);
+    workflows_page.append(&step_edit_controls);
+
+    let history_label = gtk::Label::new(Some("No execution history yet."));
+    history_label.set_xalign(0.0);
+    history_label.set_yalign(0.0);
+    history_label.set_wrap(true);
+    history_label.set_selectable(true);
+
+    let history_frame = gtk::Frame::new(Some("Recent execution history"));
+    history_frame.set_child(Some(&history_label));
+
+    let refresh_history_button = gtk::Button::with_label("Refresh history");
+    workflows_page.append(&refresh_history_button);
+    workflows_page.append(&history_frame);
+
+    {
+        let progress = Arc::clone(&ctl.workflow_progress);
+        let bar = workflow_progress_bar.clone();
+        let summary = workflow_progress_label.clone();
+        let action = workflow_action_label.clone();
+        let pause_button = workflow_pause_button.clone();
+        let stop_button = workflow_stop_button.clone();
+        let controller = Rc::clone(&ctl);
+
+        glib::timeout_add_local(Duration::from_millis(250), move || {
+            let snapshot = progress.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let total = snapshot.total_repetitions.max(1);
+            let fraction = if snapshot.total_steps == 0 {
+                0.0
+            } else {
+                (snapshot.steps_completed as f64 / (snapshot.total_steps as f64 * total as f64))
+                    .clamp(0.0, 1.0)
+            };
+            bar.set_fraction(fraction);
+            bar.set_text(Some(&format!("{:.0}%", fraction * 100.0)));
+
+            let active = snapshot.status == "running" || snapshot.status == "starting";
+            pause_button.set_sensitive(active);
+            stop_button.set_sensitive(active);
+            pause_button.set_label(if controller.is_paused() {
+                "Resume"
+            } else {
+                "Pause"
+            });
+
+            if snapshot.status.is_empty() {
+                summary.set_text("No workflow running.");
+            } else {
+                summary.set_text(&format!(
+                    "{} · Repetitions {}/{} · Step {}/{} · {} completed · {:.1}s",
+                    snapshot.status,
+                    snapshot.repetitions_completed,
+                    snapshot.total_repetitions,
+                    snapshot.current_step,
+                    snapshot.total_steps,
+                    snapshot.steps_completed,
+                    snapshot.elapsed_ms as f64 / 1000.0,
+                ));
+            }
+            if let Some(error) = snapshot.error.as_deref() {
+                let failed = snapshot.failed_action.as_deref().unwrap_or("Workflow");
+                action.set_text(&format!("Failed action: {failed}\n{error}"));
+            } else {
+                action.set_text(&snapshot.current_action);
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    let workflow_store = ctl.store.as_ref().cloned();
+
+    if let Some(store) = workflow_store.as_ref() {
+        match store.list_applications() {
+            Ok(applications) => {
+                for application in applications.into_iter().filter(|app| app.enabled) {
+                    let target_id = format!("application:{}", application.id);
+                    let label = format!("Application · {}", application.name);
+                    launch_target_selector.append(Some(&target_id), &label);
+                }
+            }
+            Err(error) => toasts.add_toast(adw::Toast::new(&format!(
+                "Could not load applications: {error}"
+            ))),
+        }
+
+        match store.list_website_targets(true) {
+            Ok(targets) => {
+                for target in targets {
+                    if target.application_id.is_some() {
+                        let target_id = format!("website:{}", target.id);
+                        let label = format!("Website · {}", target.name);
+                        launch_target_selector.append(Some(&target_id), &label);
+                    }
+                }
+            }
+            Err(error) => toasts.add_toast(adw::Toast::new(&format!(
+                "Could not load websites: {error}"
+            ))),
+        }
+
+        match store.list_workflows() {
+            Ok(workflows) => {
+                for workflow in workflows {
+                    workflow_selector.append(Some(&workflow.id), &workflow.name);
+                }
+            }
+            Err(error) => {
+                toasts.add_toast(adw::Toast::new(&format!(
+                    "Could not load workflows: {error}"
+                )));
+            }
+        }
+
+        if let Ok(records) = store.list_execution_records(15) {
+            let mut lines = Vec::new();
+            for record in records {
+                lines.push(format!(
+                    "{} · {} · {}",
+                    record.started_at,
+                    record.status,
+                    record.workflow_id.as_deref().unwrap_or("deleted workflow")
+                ));
+            }
+            if !lines.is_empty() {
+                history_label.set_text(&lines.join("\n"));
+            }
+        }
+    }
+
+    {
+        let store = workflow_store.clone();
+        let name = workflow_name.clone();
+        let description = workflow_description.clone();
+        let selector = workflow_selector.clone();
+        let toast = toasts.clone();
+
+        create_workflow_button.connect_clicked(move |_| {
+            let Some(store) = store.as_ref() else {
+                toast.add_toast(adw::Toast::new("Local workflow storage is unavailable."));
+                return;
+            };
+
+            let workflow_name = name.text().trim().to_string();
+            if workflow_name.is_empty() {
+                toast.add_toast(adw::Toast::new("Enter a workflow name first."));
+                return;
+            }
+
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs()
+                .to_string();
+            let id = format!("workflow-{}-{}", now, std::process::id());
+
+            let workflow = poltergeist_core::storage::Workflow {
+                id: id.clone(),
+                name: workflow_name.clone(),
+                description: description.text().to_string(),
+                enabled: true,
+                created_at: now.clone(),
+                updated_at: now,
+            };
+
+            match store.create_workflow(&workflow) {
+                Ok(()) => {
+                    selector.append(Some(&id), &workflow_name);
+                    selector.set_active_id(Some(&id));
+                    name.set_text("");
+                    description.set_text("");
+                    toast.add_toast(adw::Toast::new("Workflow created."));
+                }
+                Err(error) => {
+                    toast.add_toast(adw::Toast::new(&format!(
+                        "Could not create workflow: {error}"
+                    )));
+                }
+            }
+        });
+    }
+
+    let refresh_steps: Rc<dyn Fn()> = {
+        let store = workflow_store.clone();
+        let selector = workflow_selector.clone();
+        let label = workflow_steps_label.clone();
+        let step_selector = step_selector.clone();
+
+        Rc::new(move || {
+            step_selector.remove_all();
+
+            let Some(store) = store.as_ref() else {
+                label.set_text("Local storage is unavailable.");
+                return;
+            };
+
+            let Some(id) = selector.active_id() else {
+                label.set_text("Select a workflow to see its steps.");
+                return;
+            };
+
+            match store.list_workflow_steps(id.as_str()) {
+                Ok(steps) if steps.is_empty() => {
+                    label.set_text("This workflow has no steps yet.");
+                }
+                Ok(steps) => {
+                    let mut lines = Vec::new();
+
+                    for (index, step) in steps.iter().enumerate() {
+                        let parameters =
+                            serde_json::from_str::<serde_json::Value>(&step.parameters_json)
+                                .unwrap_or_default();
+
+                        let description = match step.action_type.as_str() {
+                            "accessible_click" => format!(
+                                "Click {} in {}",
+                                parameters
+                                    .get("name")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("control"),
+                                parameters
+                                    .get("application")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("application"),
+                            ),
+                            "click" => "Mouse click".to_string(),
+                            "move_cursor" => "Move cursor".to_string(),
+                            "move_cursor_relative" => "Relative mouse movement".to_string(),
+                            "scroll" => "Scroll".to_string(),
+                            "key_tap" => "Keyboard action".to_string(),
+                            "wait" => "Wait".to_string(),
+                            other => format!("Recorded action: {other}"),
+                        };
+
+                        lines.push(format!("{}. {}", index + 1, description));
+                        step_selector.append(
+                            Some(&step.id),
+                            &format!("Step {} · {}", index + 1, description),
+                        );
+                    }
+
+                    label.set_text(&lines.join("\\n"));
+                    if step_selector.active_id().is_none() {
+                        step_selector.set_active(Some(0));
+                    }
+                }
+                Err(error) => label.set_text(&format!("Could not load steps: {error}")),
+            }
+        })
+    };
+
+    {
+        let refresh = refresh_steps.clone();
+        workflow_selector.connect_changed(move |_| refresh());
+    }
+
+    {
+        let store = workflow_store.clone();
+        let workflow_selector = workflow_selector.clone();
+        let step_selector = step_selector.clone();
+        let refresh = refresh_steps.clone();
+        let toast = toasts.clone();
+
+        step_up_button.connect_clicked(move |_| {
+            let (Some(store), Some(workflow_id), Some(step_id)) = (
+                store.as_ref(),
+                workflow_selector.active_id(),
+                step_selector.active_id(),
+            ) else {
+                toast.add_toast(adw::Toast::new("Select a workflow and a step first."));
+                return;
+            };
+
+            let steps = match store.list_workflow_steps(workflow_id.as_str()) {
+                Ok(steps) => steps,
+                Err(error) => {
+                    toast.add_toast(adw::Toast::new(&format!("Could not load steps: {error}")));
+                    return;
+                }
+            };
+
+            let Some(index) = steps.iter().position(|step| step.id == step_id.as_str()) else {
+                toast.add_toast(adw::Toast::new("The selected step no longer exists."));
+                return;
+            };
+
+            if index == 0 {
+                toast.add_toast(adw::Toast::new("This step is already first."));
+                return;
+            }
+
+            let mut ids: Vec<String> = steps.iter().map(|step| step.id.clone()).collect();
+            ids.swap(index, index - 1);
+
+            match store.reorder_workflow_steps(workflow_id.as_str(), &ids) {
+                Ok(()) => {
+                    refresh();
+                    step_selector.set_active_id(Some(step_id.as_str()));
+                    toast.add_toast(adw::Toast::new("Step moved up."));
+                }
+                Err(error) => {
+                    toast.add_toast(adw::Toast::new(&format!("Could not move step: {error}")))
+                }
+            }
+        });
+    }
+
+    {
+        let store = workflow_store.clone();
+        let workflow_selector = workflow_selector.clone();
+        let step_selector = step_selector.clone();
+        let refresh = refresh_steps.clone();
+        let toast = toasts.clone();
+
+        step_down_button.connect_clicked(move |_| {
+            let (Some(store), Some(workflow_id), Some(step_id)) = (
+                store.as_ref(),
+                workflow_selector.active_id(),
+                step_selector.active_id(),
+            ) else {
+                toast.add_toast(adw::Toast::new("Select a workflow and a step first."));
+                return;
+            };
+
+            let steps = match store.list_workflow_steps(workflow_id.as_str()) {
+                Ok(steps) => steps,
+                Err(error) => {
+                    toast.add_toast(adw::Toast::new(&format!("Could not load steps: {error}")));
+                    return;
+                }
+            };
+
+            let Some(index) = steps.iter().position(|step| step.id == step_id.as_str()) else {
+                toast.add_toast(adw::Toast::new("The selected step no longer exists."));
+                return;
+            };
+
+            if index + 1 >= steps.len() {
+                toast.add_toast(adw::Toast::new("This step is already last."));
+                return;
+            }
+
+            let mut ids: Vec<String> = steps.iter().map(|step| step.id.clone()).collect();
+            ids.swap(index, index + 1);
+
+            match store.reorder_workflow_steps(workflow_id.as_str(), &ids) {
+                Ok(()) => {
+                    refresh();
+                    step_selector.set_active_id(Some(step_id.as_str()));
+                    toast.add_toast(adw::Toast::new("Step moved down."));
+                }
+                Err(error) => {
+                    toast.add_toast(adw::Toast::new(&format!("Could not move step: {error}")))
+                }
+            }
+        });
+    }
+
+    {
+        let store = workflow_store.clone();
+        let workflow_selector = workflow_selector.clone();
+        let step_selector = step_selector.clone();
+        let refresh = refresh_steps.clone();
+        let toast = toasts.clone();
+
+        step_delete_button.connect_clicked(move |_| {
+            let (Some(workflow_id), Some(step_id)) =
+                (workflow_selector.active_id(), step_selector.active_id())
+            else {
+                toast.add_toast(adw::Toast::new("Select a workflow and a step first."));
+                return;
+            };
+
+            let Some(store) = store.as_ref() else {
+                toast.add_toast(adw::Toast::new("Local storage is unavailable."));
+                return;
+            };
+
+            let selected_step = match store.list_workflow_steps(workflow_id.as_str()) {
+                Ok(steps) => steps.into_iter().find(|step| step.id == step_id.as_str()),
+                Err(error) => {
+                    toast.add_toast(adw::Toast::new(&format!("Could not load steps: {error}")));
+                    return;
+                }
+            };
+
+            let Some(selected_step) = selected_step else {
+                toast.add_toast(adw::Toast::new("The selected step no longer exists."));
+                return;
+            };
+
+            let dialog = gtk::MessageDialog::new(
+                None::<&gtk::Window>,
+                gtk::DialogFlags::MODAL,
+                gtk::MessageType::Warning,
+                gtk::ButtonsType::YesNo,
+                &format!(
+                    "Delete step {} ({})? This cannot be undone.",
+                    selected_step.position + 1,
+                    selected_step.action_type
+                ),
+            );
+
+            dialog.set_title(Some("Confirm step deletion"));
+
+            let store = store.clone();
+            let refresh = refresh.clone();
+            let toast = toast.clone();
+            let workflow_id = workflow_id.to_string();
+            let step_id = step_id.to_string();
+
+            dialog.connect_response(move |dialog, response| {
+                dialog.close();
+
+                if response != gtk::ResponseType::Yes {
+                    return;
+                }
+
+                match store.delete_workflow_step_and_reindex(&workflow_id, &step_id) {
+                    Ok(true) => {
+                        refresh();
+                        toast.add_toast(adw::Toast::new("Workflow step deleted."));
+                    }
+                    Ok(false) => {
+                        toast.add_toast(adw::Toast::new("The step was already deleted."));
+                        refresh();
+                    }
+                    Err(error) => {
+                        toast.add_toast(adw::Toast::new(&format!("Could not delete step: {error}")))
+                    }
+                }
+            });
+
+            dialog.present();
+        });
+    }
+
+    {
+        let controller = ctl.clone();
+        let selector = workflow_selector.clone();
+        let target_selector = launch_target_selector.clone();
+        let store = workflow_store.clone();
+        let toast = toasts.clone();
+
+        run_workflow_button.connect_clicked(move |_| {
+            let Some(id) = selector.active_id() else {
+                toast.add_toast(adw::Toast::new("Select a workflow first."));
+                return;
+            };
+
+            let target = target_selector.active_id();
+            if let Some(target) = target {
+                if target != "none" {
+                    let Some(store) = store.as_ref() else {
+                        toast.add_toast(adw::Toast::new("Local storage is unavailable."));
+                        return;
+                    };
+
+                    let launched = if let Some(app_id) = target.strip_prefix("application:") {
+                        launch_saved_application(&controller, app_id, None, &toast)
+                    } else if let Some(website_id) = target.strip_prefix("website:") {
+                        match store.get_website_target(website_id) {
+                            Ok(Some(website)) if website.enabled => {
+                                match website.application_id.as_deref() {
+                                    Some(app_id) => launch_saved_application(
+                                        &controller,
+                                        app_id,
+                                        Some(&website.url),
+                                        &toast,
+                                    ),
+                                    None => {
+                                        toast.add_toast(adw::Toast::new(
+                                            "Website has no saved browser.",
+                                        ));
+                                        false
+                                    }
+                                }
+                            }
+                            Ok(_) => {
+                                toast.add_toast(adw::Toast::new("Website is missing or disabled."));
+                                false
+                            }
+                            Err(error) => {
+                                toast.add_toast(adw::Toast::new(&format!(
+                                    "Could not load website: {error}"
+                                )));
+                                false
+                            }
+                        }
+                    } else {
+                        false
+                    };
+
+                    if !launched {
+                        return;
+                    }
+                }
+            }
+
+            let repeat_count = repeat_count_spin.value_as_int().max(1) as u32;
+            let duration_minutes = duration_spin.value_as_int().max(0) as u64;
+            let max_duration_seconds = if duration_minutes == 0 {
+                None
+            } else {
+                Some(duration_minutes.saturating_mul(60))
+            };
+
+            if let Some(message) =
+                controller.start_workflow(id.as_str(), repeat_count, max_duration_seconds)
+            {
+                toast.add_toast(adw::Toast::new(&message));
+            } else {
+                toast.add_toast(adw::Toast::new("Workflow started."));
+            }
+        });
+    }
+
+    {
+        let store = workflow_store.clone();
+        let selector = workflow_selector.clone();
+        let toast = toasts.clone();
+
+        toggle_workflow_button.connect_clicked(move |_| {
+            let Some(store) = store.as_ref() else {
+                return;
+            };
+            let Some(id) = selector.active_id() else {
+                toast.add_toast(adw::Toast::new("Select a workflow first."));
+                return;
+            };
+
+            match store.get_workflow(id.as_str()) {
+                Ok(Some(mut workflow)) => {
+                    workflow.enabled = !workflow.enabled;
+                    workflow.updated_at = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs()
+                        .to_string();
+
+                    match store.update_workflow(&workflow) {
+                        Ok(true) => toast.add_toast(adw::Toast::new(if workflow.enabled {
+                            "Workflow enabled."
+                        } else {
+                            "Workflow disabled."
+                        })),
+                        Ok(false) => toast.add_toast(adw::Toast::new("Workflow no longer exists.")),
+                        Err(error) => toast.add_toast(adw::Toast::new(&format!(
+                            "Could not update workflow: {error}"
+                        ))),
+                    }
+                }
+                Ok(None) => toast.add_toast(adw::Toast::new("Workflow not found.")),
+                Err(error) => toast.add_toast(adw::Toast::new(&format!(
+                    "Could not load workflow: {error}"
+                ))),
+            }
+        });
+    }
+
+    {
+        let store = workflow_store.clone();
+        let label = history_label.clone();
+        let toast = toasts.clone();
+
+        refresh_history_button.connect_clicked(move |_| {
+            let Some(store) = store.as_ref() else {
+                return;
+            };
+
+            match store.list_execution_records(15) {
+                Ok(records) => {
+                    let lines: Vec<String> = records
+                        .iter()
+                        .map(|record| {
+                            format!(
+                                "{} · {} · {}",
+                                record.started_at,
+                                record.status,
+                                record.workflow_id.as_deref().unwrap_or("deleted workflow")
+                            )
+                        })
+                        .collect();
+
+                    let history_text = if lines.is_empty() {
+                        "No execution history yet.".to_string()
+                    } else {
+                        lines.join("\n")
+                    };
+                    label.set_text(&history_text);
+                }
+                Err(error) => toast.add_toast(adw::Toast::new(&format!(
+                    "Could not refresh history: {error}"
+                ))),
+            }
+        });
+    }
+
+    let workflows_scroll = gtk::ScrolledWindow::new();
+    workflows_scroll.set_child(Some(&workflows_page));
+    workflows_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+
     // -------------------------------------------------------------- NAVIGATION
     let stack = gtk::Stack::new();
     stack.set_hexpand(true);
     stack.set_vexpand(true);
     stack.add_titled(&home, Some("home"), "Home");
+    stack.add_titled(&workflows_scroll, Some("workflows"), "Workflows");
 
     let applications_scroll = gtk::ScrolledWindow::new();
     applications_scroll.set_child(Some(&applications_page));

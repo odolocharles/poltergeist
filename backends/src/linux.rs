@@ -91,6 +91,8 @@ impl UinputInput {
         properties.insert(PropType::POINTER);
 
         let mut rel = AttributeSet::<RelativeAxisType>::new();
+        rel.insert(RelativeAxisType::REL_X);
+        rel.insert(RelativeAxisType::REL_Y);
         rel.insert(RelativeAxisType::REL_WHEEL);
         rel.insert(RelativeAxisType::REL_HWHEEL);
         let x = UinputAbsSetup::new(
@@ -209,6 +211,32 @@ impl InputBackend for UinputInput {
                 InputEvent::new(EventType::ABSOLUTE, AbsoluteAxisType::ABS_Y.0, ay),
             ])
             .map_err(be)
+    }
+
+    fn move_relative(&mut self, dx: i32, dy: i32) -> Result<()> {
+        let mut events = Vec::with_capacity(2);
+
+        if dx != 0 {
+            events.push(InputEvent::new(
+                EventType::RELATIVE,
+                RelativeAxisType::REL_X.0,
+                dx,
+            ));
+        }
+
+        if dy != 0 {
+            events.push(InputEvent::new(
+                EventType::RELATIVE,
+                RelativeAxisType::REL_Y.0,
+                dy,
+            ));
+        }
+
+        if events.is_empty() {
+            return Ok(());
+        }
+
+        self.dev.emit(&events).map_err(be)
     }
 
     fn press(&mut self, button: Button) -> Result<()> {

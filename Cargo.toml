@@ -21,6 +21,7 @@ zstd = "0.13"
 sha2 = "0.10"
 poltergeist-core = { path = "core" }
 poltergeist-backends = { path = "backends" }
+pinray = "0.2.9"
 
 [profile.release]
 lto = true

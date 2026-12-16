@@ -10,6 +10,7 @@ pub mod paths;
 pub mod pause;
 pub mod state;
 pub mod storage;
+pub mod workflow;
 
 pub use actions::ActionExecutor;
 pub use artifacts::{ArtifactInfo, ArtifactStore, StorageUsage};
@@ -42,3 +43,5 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+pub use workflow::{StepResult, WorkflowEngine, WorkflowProgress, WorkflowResult};

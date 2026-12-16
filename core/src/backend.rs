@@ -75,6 +75,15 @@ pub enum Key {
 /// (1.0, 1.0) the bottom-right, so the same config works at any resolution.
 pub trait InputBackend {
     fn move_to(&mut self, x: f32, y: f32) -> Result<()>;
+
+    /// Move the pointer by relative device units.
+    /// Backends that cannot provide relative movement may reject this operation.
+    fn move_relative(&mut self, _dx: i32, _dy: i32) -> Result<()> {
+        Err(crate::Error::Backend(
+            "relative pointer movement is not supported by this backend".into(),
+        ))
+    }
+
     fn press(&mut self, button: Button) -> Result<()>;
     fn release(&mut self, button: Button) -> Result<()>;
 

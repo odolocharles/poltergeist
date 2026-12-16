@@ -9,7 +9,8 @@ publish.workspace = true
 poltergeist-core.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+pinray.workspace = true
 evdev = "0.12"
 libc = "0.2"
-atspi = { version = "0.25", features = ["zbus"] }
+atspi = { version = "0.25", features = ["zbus", "connection"] }
 futures-lite = "2.6"

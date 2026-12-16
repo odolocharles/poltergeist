@@ -71,6 +71,12 @@ impl ActionExecutor {
         Ok(())
     }
 
+    /// Replay a recorded relative pointer movement.
+    pub fn move_cursor_by(&mut self, dx: i32, dy: i32) -> Result<()> {
+        self.check_active()?;
+        self.input.move_relative(dx, dy)
+    }
+
     /// Send raw horizontal and vertical wheel steps to the native backend.
     pub fn scroll(&mut self, horizontal: i32, vertical: i32) -> Result<()> {
         self.check_active()?;

@@ -31,3 +31,18 @@ pub use macos::{MacInput as NativeInput, MacPower as NativePower};
 pub use unsupported::{UnsupportedInput as NativeInput, UnsupportedPower as NativePower};
 #[cfg(windows)]
 pub use windows::{WindowsInput as NativeInput, WindowsPower as NativePower};
+
+#[cfg(target_os = "linux")]
+pub mod accessibility_recorder;
+
+#[cfg(target_os = "linux")]
+pub use accessibility_recorder::{AccessibilityRecorder, RecordedAccessibilityEvent};
+
+#[cfg(target_os = "linux")]
+pub mod recorder;
+
+#[cfg(target_os = "linux")]
+pub use recorder::{MouseRecorder, RecordedMouseEvent};
+
+#[cfg(target_os = "linux")]
+pub mod screen_capture;
