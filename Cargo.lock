@@ -3494,6 +3494,7 @@ dependencies = [
  "pinray",
  "poltergeist-core",
  "screencapturekit",
+ "windows 0.62.2",
  "windows-capture",
 ]
 
