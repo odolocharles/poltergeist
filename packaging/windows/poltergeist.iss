@@ -23,6 +23,9 @@ UninstallDisplayIcon={app}\poltergeist-app.exe
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+CloseApplications=yes
+CloseApplicationsFilter=poltergeist-app.exe,poltergeist.exe
+RestartApplications=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 
