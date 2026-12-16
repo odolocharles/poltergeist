@@ -7,6 +7,18 @@ It works offline, needs no account, and sends nothing anywhere.
 - **Move the cursor:** small, natural movements so the computer never looks idle.
 - **Auto-click:** clicks a spot you choose, as often as you choose.
 
+## Linux desktop documentation
+
+The Linux desktop release has dedicated installation and usage guides:
+
+- [Linux release notes](docs/releases/linux-0.5.2.md)
+- [Installation](docs/linux/INSTALLATION.md)
+- [Quick start](docs/linux/QUICKSTART.md)
+- [Workflow automation](docs/linux/WORKFLOWS.md)
+- [Screen capture and video recording](docs/linux/SCREEN-RECORDING.md)
+- [Troubleshooting](docs/linux/TROUBLESHOOTING.md)
+- [Maintainer release checklist](docs/releases/LINUX-RELEASE-CHECKLIST.md)
+
 ## Download
 
 Pick the file for your device. Then follow the matching steps below.
