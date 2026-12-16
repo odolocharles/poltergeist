@@ -70,5 +70,5 @@ jobs:
             dist/poltergeist-linux-x86_64.run
             dist/Poltergeist-Setup.exe
           generate_release_notes: true
-          repository: \${{ vars.RELEASE_REPO || github.repository }}
-          token: \${{ secrets.RELEASE_TOKEN || github.token }}
+          repository: ${{ github.repository }}
+          token: ${{ github.token }}
