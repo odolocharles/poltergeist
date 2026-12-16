@@ -13,10 +13,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install GTK development libraries
+      - name: Install GTK and PipeWire development libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev pkg-config
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev libpipewire-0.3-dev pkg-config
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p poltergeist-core
@@ -52,55 +52,10 @@ jobs:
           name: poltergeist-windows
           path: dist/Poltergeist-Setup.exe
 
-  macos:
-    name: macOS (.dmg)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release -p poltergeist-app -p poltergeist-cli --target aarch64-apple-darwin
-      - run: cargo build --release -p poltergeist-app -p poltergeist-cli --target x86_64-apple-darwin
-      - run: ./packaging/macos/make-app.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: poltergeist-macos
-          path: Poltergeist.dmg
-
-  android:
-    name: Android (APK)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android
-      - uses: Swatinem/rust-cache@v2
-      - name: Point the build at the runner's Android NDK
-        run: |
-          echo "ANDROID_NDK_HOME=${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}" >> "$GITHUB_ENV"
-      - run: cargo install cargo-apk2 --locked
-      - name: Create a signing key for this build
-        run: |
-          keytool -genkeypair -keystore "$RUNNER_TEMP/poltergeist.keystore" \
-            -storepass android -keypass android -alias poltergeist \
-            -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Poltergeist"
-      - name: Build APK
-        env:
-          CARGO_APK_RELEASE_KEYSTORE: ${{ runner.temp }}/poltergeist.keystore
-          CARGO_APK_RELEASE_KEYSTORE_PASSWORD: android
-        run: cargo apk2 build --release -p poltergeist-app --lib --target aarch64-linux-android
-      - uses: actions/upload-artifact@v4
-        with:
-          name: poltergeist-android
-          path: target/release/apk/poltergeist.apk
-
   release:
-    name: Publish release
+    name: Publish Linux release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, windows, macos, android]
+    needs: [linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -111,8 +66,7 @@ jobs:
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
-          files: dist/*
+          files: dist/poltergeist-linux-x86_64.run
           generate_release_notes: true
-          # Optional: publish to a separate public repo (see DEVELOPING.md).
-          repository: ${{ vars.RELEASE_REPO || github.repository }}
-          token: ${{ secrets.RELEASE_TOKEN || github.token }}
+          repository: \${{ vars.RELEASE_REPO || github.repository }}
+          token: \${{ secrets.RELEASE_TOKEN || github.token }}

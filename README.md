@@ -11,7 +11,7 @@ It works offline, needs no account, and sends nothing anywhere.
 
 The Linux desktop release has dedicated installation and usage guides:
 
-- [Linux release notes](docs/releases/linux-0.5.2.md)
+- [Linux release notes](docs/releases/linux-0.5.3.md)
 - [Installation](docs/linux/INSTALLATION.md)
 - [Quick start](docs/linux/QUICKSTART.md)
 - [Workflow automation](docs/linux/WORKFLOWS.md)

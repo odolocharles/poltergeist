@@ -62,8 +62,8 @@ The repository workflow publishes a release when a `v*` tag is pushed, after all
 Example, after confirming the version and successful checks:
 
 ```bash
-git tag v0.5.2
-git push origin v0.5.2
+git tag v0.5.3
+git push origin v0.5.3
 ```
 
 Replace the example tag with the actual release version. Verify the GitHub Actions run and release assets after publishing.
