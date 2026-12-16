@@ -22,8 +22,9 @@ pub use paths::Paths;
 pub use pause::PauseControl;
 pub use state::{ClickEvent, Shared, SharedState};
 pub use storage::{
-    Application, ExecutionRecord, MonitoringTarget, Permission, Schedule, StorageBudgetStatus,
-    StorageCleanupReport, StorageSettings, Store, Workflow, WorkflowStep,
+    Application, ApplicationActivity, ExecutionRecord, MonitoringTarget, Permission, Schedule,
+    StorageBudgetStatus, StorageCleanupReport, StorageSettings, Store, WebsiteAutomationTarget,
+    Workflow, WorkflowStep,
 };
 
 #[derive(Debug, thiserror::Error)]

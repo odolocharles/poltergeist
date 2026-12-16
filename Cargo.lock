@@ -405,6 +405,7 @@ dependencies = [
  "atspi-common",
  "atspi-connection",
  "atspi-proxies",
+ "zbus",
 ]
 
 [[package]]
@@ -2969,7 +2970,10 @@ dependencies = [
 name = "poltergeist-backends"
 version = "0.5.2"
 dependencies = [
+ "atspi",
  "evdev",
+ "futures-lite",
+ "libc",
  "poltergeist-core",
 ]
 

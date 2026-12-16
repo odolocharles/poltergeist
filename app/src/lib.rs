@@ -10,7 +10,7 @@ use poltergeist_backends::{
 };
 use poltergeist_core::{
     state::new_state, Button, Config, Engine, InputBackend, Mode, MovementStyle, Paths,
-    PowerBackend, ScrollMode, SharedConfig, SharedState, Store,
+    PauseControl, PowerBackend, ScrollMode, SharedConfig, SharedState, Store,
 };
 use std::{
     sync::{
@@ -57,6 +57,8 @@ pub fn run_desktop() -> eframe::Result<()> {
 /// A frame-local copy of the engine telemetry, so the UI never holds the lock while drawing.
 struct Snap {
     running: bool,
+    paused: bool,
+    manually_paused: bool,
     pos: (f32, f32),
     pressed: bool,
     clicks: Vec<(f32, f32, f32)>, // x, y, age in seconds
@@ -139,6 +141,8 @@ impl App {
         let now = Instant::now();
         Snap {
             running: s.running,
+            paused: s.paused,
+            manually_paused: s.manually_paused,
             pos: s.pos,
             pressed: s.pressed,
             clicks: s
@@ -194,9 +198,21 @@ impl App {
         self.notice.clear();
         let (input, power) = self.make_backends();
         let stop = Arc::new(AtomicBool::new(false));
+        let pause = Arc::new(PauseControl::new());
         let (cfg, state, s2) = (self.cfg.clone(), self.shared.clone(), stop.clone());
         let handle = thread::spawn(move || {
-            let mut engine = Engine::new(cfg, input, power, s2, state.clone());
+            #[cfg(target_os = "linux")]
+            let _activity_monitor =
+                match poltergeist_backends::ActivityMonitor::start(Arc::clone(&pause)) {
+                    Ok(monitor) => Some(monitor),
+                    Err(error) => {
+                        eprintln!("Poltergeist: physical activity monitoring unavailable: {error}");
+                        None
+                    }
+                };
+
+            let mut engine =
+                Engine::new(cfg, input, power, s2, state.clone()).with_pause_control(pause);
             if let Err(e) = engine.run() {
                 let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
                 s.error = Some(e.to_string());
@@ -499,6 +515,8 @@ impl App {
         let (pos, pressed, clicks) = (snap.pos, snap.pressed, snap.clicks.clone());
         let snap2 = Snap {
             running: snap.running,
+            paused: snap.paused,
+            manually_paused: snap.manually_paused,
             pos,
             pressed,
             clicks,
@@ -817,14 +835,16 @@ impl eframe::App for App {
                 {
                     self.start_engine();
                 }
-                ui.label(if self.running() {
-                    if self.simulate {
-                        "● running (simulation)"
-                    } else {
-                        "● running"
-                    }
-                } else {
+                ui.label(if !snap.running {
                     "○ stopped"
+                } else if snap.manually_paused {
+                    "Ⅱ manually paused"
+                } else if snap.paused {
+                    "Ⅱ automatically paused · waiting for idle"
+                } else if self.simulate {
+                    "● running (simulation)"
+                } else {
+                    "● running"
                 });
                 ui.label(RichText::new("offline · local only").weak());
                 if CUSTOM_CHROME {

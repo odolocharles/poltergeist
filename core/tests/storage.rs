@@ -1,4 +1,6 @@
-use poltergeist_core::{Application, Store, Workflow};
+use poltergeist_core::{
+    Application, ApplicationActivity, Store, WebsiteAutomationTarget, Workflow,
+};
 
 fn workflow() -> Workflow {
     Workflow {
@@ -15,7 +17,7 @@ fn workflow() -> Workflow {
 fn database_initializes_expected_schema() {
     let store = Store::in_memory().unwrap();
 
-    assert_eq!(store.schema_version().unwrap(), 3);
+    assert_eq!(store.schema_version().unwrap(), 6);
     assert_eq!(store.workflow_count().unwrap(), 0);
 }
 
@@ -68,7 +70,7 @@ fn database_persists_records_after_reopening() {
     {
         let store = Store::open(&path).unwrap();
 
-        assert_eq!(store.schema_version().unwrap(), 3);
+        assert_eq!(store.schema_version().unwrap(), 6);
         assert_eq!(store.workflow_count().unwrap(), 1);
         assert_eq!(
             store.get_workflow("workflow-001").unwrap().unwrap().name,
@@ -622,7 +624,7 @@ fn version_one_database_migrates_without_losing_execution_records() {
     {
         let store = Store::open(&path).unwrap();
 
-        assert_eq!(store.schema_version().unwrap(), 3);
+        assert_eq!(store.schema_version().unwrap(), 6);
 
         let legacy = store
             .get_execution_record("legacy-execution")
@@ -777,7 +779,7 @@ fn storage_settings_can_be_updated_and_persisted() {
     {
         let store = Store::open(&path).unwrap();
         assert_eq!(store.get_storage_settings().unwrap(), expected);
-        assert_eq!(store.schema_version().unwrap(), 3);
+        assert_eq!(store.schema_version().unwrap(), 6);
     }
 
     let _ = std::fs::remove_file(&path);
@@ -840,4 +842,207 @@ fn storage_budget_status_reports_over_budget_bytes() {
     let _ = std::fs::remove_file(path.with_extension("sqlite3-wal"));
     let _ = std::fs::remove_file(path.with_extension("sqlite3-shm"));
     let _ = std::fs::remove_dir_all(artifact_path);
+}
+
+#[test]
+fn website_automation_targets_can_be_created_listed_updated_and_deleted() {
+    let store = Store::in_memory().unwrap();
+
+    let mut target = WebsiteAutomationTarget {
+        application_id: None,
+        id: "website-001".into(),
+        name: "Example website".into(),
+        url: "https://example.com".into(),
+        enabled: false,
+        created_at: "2026-12-16T00:00:00Z".into(),
+    };
+
+    store.create_website_target(&target).unwrap();
+
+    assert_eq!(
+        store.get_website_target(&target.id).unwrap(),
+        Some(target.clone())
+    );
+    assert_eq!(
+        store.list_website_targets(false).unwrap(),
+        vec![target.clone()]
+    );
+    assert!(store.list_website_targets(true).unwrap().is_empty());
+
+    target.enabled = true;
+    target.name = "Updated example".into();
+
+    assert!(store.update_website_target(&target).unwrap());
+    assert_eq!(
+        store.list_website_targets(true).unwrap(),
+        vec![target.clone()]
+    );
+
+    assert!(!store
+        .update_website_target(&WebsiteAutomationTarget {
+            application_id: None,
+            id: "missing".into(),
+            name: "Missing".into(),
+            url: "https://missing.example".into(),
+            enabled: true,
+            created_at: "2026-12-16T00:00:00Z".into(),
+        })
+        .unwrap());
+
+    assert!(store.delete_website_target("website-001").unwrap());
+    assert!(!store.delete_website_target("website-001").unwrap());
+    assert!(store.list_website_targets(false).unwrap().is_empty());
+}
+
+#[test]
+fn duplicate_website_target_ids_are_rejected() {
+    let store = Store::in_memory().unwrap();
+
+    let target = WebsiteAutomationTarget {
+        application_id: None,
+        id: "website-duplicate".into(),
+        name: "Example".into(),
+        url: "https://example.com".into(),
+        enabled: false,
+        created_at: "2026-12-16T00:00:00Z".into(),
+    };
+
+    store.create_website_target(&target).unwrap();
+    assert!(store.create_website_target(&target).is_err());
+}
+
+#[test]
+fn enabled_applications_are_limited_to_five() {
+    let store = Store::in_memory().unwrap();
+
+    for index in 0..5 {
+        store
+            .create_application(&Application {
+                id: format!("app-{index}"),
+                name: format!("Application {index}"),
+                executable: format!("app-{index}.desktop"),
+                arguments_json: "[]".into(),
+                enabled: true,
+                created_at: "2026-12-16T00:00:00Z".into(),
+            })
+            .unwrap();
+    }
+
+    let sixth = Application {
+        id: "app-5".into(),
+        name: "Application 5".into(),
+        executable: "app-5.desktop".into(),
+        arguments_json: "[]".into(),
+        enabled: true,
+        created_at: "2026-12-16T00:00:00Z".into(),
+    };
+    assert!(store.create_application(&sixth).is_err());
+
+    let mut disabled = sixth.clone();
+    disabled.enabled = false;
+    store.create_application(&disabled).unwrap();
+
+    assert!(store.update_application(&sixth).is_err());
+
+    let mut first = store.get_application("app-0").unwrap().unwrap();
+    first.enabled = false;
+    assert!(store.update_application(&first).unwrap());
+    assert!(store.update_application(&sixth).unwrap());
+
+    assert_eq!(
+        store
+            .list_applications()
+            .unwrap()
+            .iter()
+            .filter(|app| app.enabled)
+            .count(),
+        5
+    );
+}
+
+#[test]
+fn website_target_can_be_associated_with_a_browser_application() {
+    let store = Store::in_memory().unwrap();
+
+    let browser = Application {
+        id: "org.mozilla.firefox.desktop".into(),
+        name: "Firefox".into(),
+        executable: "org.mozilla.firefox.desktop".into(),
+        arguments_json: "[]".into(),
+        enabled: true,
+        created_at: "2026-12-16T00:00:00Z".into(),
+    };
+    store.create_application(&browser).unwrap();
+
+    let target = WebsiteAutomationTarget {
+        id: "website-firefox".into(),
+        application_id: Some(browser.id.clone()),
+        name: "Example".into(),
+        url: "https://example.com".into(),
+        enabled: true,
+        created_at: "2026-12-16T00:00:00Z".into(),
+    };
+
+    store.create_website_target(&target).unwrap();
+    assert_eq!(store.get_website_target(&target.id).unwrap(), Some(target));
+}
+
+#[test]
+fn application_activity_can_be_recorded_listed_and_cleared() {
+    let store = Store::in_memory().unwrap();
+
+    let application_launch = ApplicationActivity {
+        id: "activity-app-1".into(),
+        application_id: "org.example.Editor.desktop".into(),
+        application_name: "Example Editor".into(),
+        url: None,
+        action: "application_launch".into(),
+        outcome: "success".into(),
+        details: "Application launch request accepted".into(),
+        occurred_at: "2026-12-16T10:00:00Z".into(),
+    };
+
+    let website_open = ApplicationActivity {
+        id: "activity-web-1".into(),
+        application_id: "org.mozilla.firefox.desktop".into(),
+        application_name: "Firefox".into(),
+        url: Some("https://example.com".into()),
+        action: "website_open".into(),
+        outcome: "failure".into(),
+        details: "Browser launch request failed".into(),
+        occurred_at: "2026-12-16T10:01:00Z".into(),
+    };
+
+    store
+        .create_application_activity(&application_launch)
+        .unwrap();
+    store.create_application_activity(&website_open).unwrap();
+
+    let history = store.list_application_activity(10).unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0], website_open);
+    assert_eq!(history[1], application_launch);
+
+    assert_eq!(store.clear_application_activity().unwrap(), 2);
+    assert!(store.list_application_activity(10).unwrap().is_empty());
+}
+
+#[test]
+fn application_activity_survives_application_removal() {
+    let store = Store::in_memory().unwrap();
+
+    let activity = ApplicationActivity {
+        id: "activity-retained".into(),
+        application_id: "removed-app.desktop".into(),
+        application_name: "Removed application".into(),
+        url: None,
+        action: "application_launch".into(),
+        outcome: "success".into(),
+        details: String::new(),
+        occurred_at: "2026-12-16T10:00:00Z".into(),
+    };
+
+    store.create_application_activity(&activity).unwrap();
+
+    assert_eq!(store.list_application_activity(10).unwrap(), vec![activity]);
 }

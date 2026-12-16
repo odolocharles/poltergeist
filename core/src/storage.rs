@@ -14,7 +14,8 @@ use crate::artifacts::ArtifactStore;
 
 use crate::{Error, Result};
 
-const SCHEMA_VERSION: i32 = 3;
+const SCHEMA_VERSION: i32 = 6;
+const MAX_ENABLED_APPLICATIONS: i64 = 5;
 const COMPRESSED_RESULT_THRESHOLD: usize = 4 * 1024;
 static MEMORY_STORE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -63,6 +64,31 @@ pub struct MonitoringTarget {
     pub check_interval_seconds: i64,
     pub enabled: bool,
     pub expected_state_json: String,
+    pub created_at: String,
+}
+
+/// A durable record of an application or website launch attempt.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ApplicationActivity {
+    pub id: String,
+    pub application_id: String,
+    pub application_name: String,
+    pub url: Option<String>,
+    /// "application_launch" or "website_open".
+    pub action: String,
+    /// "success" or "failure".
+    pub outcome: String,
+    pub details: String,
+    pub occurred_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WebsiteAutomationTarget {
+    pub id: String,
+    pub application_id: Option<String>,
+    pub name: String,
+    pub url: String,
+    pub enabled: bool,
     pub created_at: String,
 }
 
@@ -341,6 +367,74 @@ impl Store {
             tx.commit()?;
         }
 
+        if current < 4 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "
+                CREATE TABLE website_targets (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    name TEXT NOT NULL,
+                    url TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE INDEX idx_website_targets_enabled
+                    ON website_targets(enabled);
+
+                PRAGMA user_version = 4;
+                ",
+            )?;
+            tx.commit()?;
+        }
+
+        if current < 5 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "
+                ALTER TABLE website_targets
+                    ADD COLUMN application_id TEXT
+                    REFERENCES applications(id) ON DELETE CASCADE;
+
+                CREATE INDEX idx_website_targets_application
+                    ON website_targets(application_id);
+
+                PRAGMA user_version = 5;
+                ",
+            )?;
+            tx.commit()?;
+        }
+
+        if current < 6 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "
+                CREATE TABLE application_activity_history (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    application_id TEXT NOT NULL,
+                    application_name TEXT NOT NULL,
+                    url TEXT,
+                    action TEXT NOT NULL,
+                    outcome TEXT NOT NULL,
+                    details TEXT NOT NULL DEFAULT '',
+                    occurred_at TEXT NOT NULL
+                );
+
+                CREATE INDEX idx_application_activity_time
+                    ON application_activity_history(occurred_at DESC);
+
+                CREATE INDEX idx_application_activity_app
+                    ON application_activity_history(
+                        application_id,
+                        occurred_at DESC
+                    );
+
+                PRAGMA user_version = 6;
+                ",
+            )?;
+            tx.commit()?;
+        }
+
         Ok(())
     }
 
@@ -358,6 +452,19 @@ impl Store {
             .connection
             .lock()
             .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        if app.enabled {
+            let enabled_count: i64 = connection.query_row(
+                "SELECT COUNT(*) FROM applications WHERE enabled = 1",
+                [],
+                |row| row.get(0),
+            )?;
+            if enabled_count >= MAX_ENABLED_APPLICATIONS {
+                return Err(Error::Storage(
+                    "A maximum of five applications can be enabled at once.".into(),
+                ));
+            }
+        }
 
         connection.execute(
             "INSERT INTO applications
@@ -482,6 +589,29 @@ impl Store {
             .connection
             .lock()
             .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        if app.enabled {
+            let was_enabled: Option<bool> = connection
+                .query_row(
+                    "SELECT enabled FROM applications WHERE id = ?1",
+                    [&app.id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+
+            if was_enabled == Some(false) {
+                let enabled_count: i64 = connection.query_row(
+                    "SELECT COUNT(*) FROM applications WHERE enabled = 1",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if enabled_count >= MAX_ENABLED_APPLICATIONS {
+                    return Err(Error::Storage(
+                        "A maximum of five applications can be enabled at once.".into(),
+                    ));
+                }
+            }
+        }
 
         let changed = connection.execute(
             "UPDATE applications
@@ -859,6 +989,161 @@ impl Store {
             .map_err(|_| Error::Storage("database lock poisoned".into()))?;
 
         Ok(connection.execute("DELETE FROM monitoring_targets WHERE id = ?1", [id])? > 0)
+    }
+
+    /// Create a website automation target.
+    pub fn create_website_target(&self, target: &WebsiteAutomationTarget) -> Result<()> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+        connection.execute(
+            "INSERT INTO website_targets
+             (id, application_id, name, url, enabled, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                target.id,
+                target.application_id,
+                target.name,
+                target.url,
+                target.enabled,
+                target.created_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Retrieve a website automation target by ID.
+    pub fn get_website_target(&self, id: &str) -> Result<Option<WebsiteAutomationTarget>> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+        Ok(connection
+            .query_row(
+                "SELECT id, application_id, name, url, enabled, created_at FROM website_targets WHERE id = ?1",
+                [id],
+                |row| {
+                    Ok(WebsiteAutomationTarget {
+                        id: row.get(0)?,
+                        application_id: row.get(1)?,
+                        name: row.get(2)?,
+                        url: row.get(3)?,
+                        enabled: row.get(4)?,
+                        created_at: row.get(5)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// List website automation targets, optionally including disabled targets.
+    pub fn list_website_targets(&self, enabled_only: bool) -> Result<Vec<WebsiteAutomationTarget>> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+        let mut statement = connection.prepare(
+            "SELECT id, application_id, name, url, enabled, created_at FROM website_targets WHERE (?1 = 0 OR enabled = 1) ORDER BY name COLLATE NOCASE, id"
+        )?;
+        let rows = statement.query_map([enabled_only], |row| {
+            Ok(WebsiteAutomationTarget {
+                id: row.get(0)?,
+                application_id: row.get(1)?,
+                name: row.get(2)?,
+                url: row.get(3)?,
+                enabled: row.get(4)?,
+                created_at: row.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Update a website automation target. Returns false when absent.
+    pub fn update_website_target(&self, target: &WebsiteAutomationTarget) -> Result<bool> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+        let changed = connection.execute(
+            "UPDATE website_targets SET application_id = ?2, name = ?3, url = ?4, enabled = ?5 WHERE id = ?1",
+            params![target.id, target.application_id, target.name, target.url, target.enabled],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Delete a website automation target. Returns false when absent.
+    pub fn delete_website_target(&self, id: &str) -> Result<bool> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+        Ok(connection.execute("DELETE FROM website_targets WHERE id = ?1", [id])? > 0)
+    }
+
+    /// Record an actual application or website launch attempt.
+    pub fn create_application_activity(&self, activity: &ApplicationActivity) -> Result<()> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        connection.execute(
+            "INSERT INTO application_activity_history
+             (id, application_id, application_name, url, action, outcome, details, occurred_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                activity.id,
+                activity.application_id,
+                activity.application_name,
+                activity.url,
+                activity.action,
+                activity.outcome,
+                activity.details,
+                activity.occurred_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// List recent application and website activity, newest first.
+    pub fn list_application_activity(&self, limit: u32) -> Result<Vec<ApplicationActivity>> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        let mut statement = connection.prepare(
+            "SELECT id, application_id, application_name, url, action, outcome, details, occurred_at
+             FROM application_activity_history
+             ORDER BY occurred_at DESC, rowid DESC
+             LIMIT ?1"
+        )?;
+
+        let rows = statement.query_map([limit], |row| {
+            Ok(ApplicationActivity {
+                id: row.get(0)?,
+                application_id: row.get(1)?,
+                application_name: row.get(2)?,
+                url: row.get(3)?,
+                action: row.get(4)?,
+                outcome: row.get(5)?,
+                details: row.get(6)?,
+                occurred_at: row.get(7)?,
+            })
+        })?;
+
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Remove all application and website launch history.
+    pub fn clear_application_activity(&self) -> Result<u64> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+
+        Ok(connection.execute("DELETE FROM application_activity_history", [])? as u64)
     }
 
     /// Insert a permission or update the existing resource/capability grant.

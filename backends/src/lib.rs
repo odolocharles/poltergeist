@@ -4,6 +4,10 @@
 pub mod dry_run;
 
 #[cfg(target_os = "linux")]
+pub mod accessibility;
+#[cfg(target_os = "linux")]
+pub mod activity;
+#[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -12,6 +16,13 @@ pub mod unsupported;
 #[cfg(windows)]
 pub mod windows;
 
+#[cfg(target_os = "linux")]
+pub use accessibility::{
+    discover_accessible_applications, inspect_accessible_application, invoke_accessible_action,
+    AccessibleApplication, AccessibleNode,
+};
+#[cfg(target_os = "linux")]
+pub use activity::ActivityMonitor;
 #[cfg(target_os = "linux")]
 pub use linux::{SystemdInhibit as NativePower, UinputInput as NativeInput};
 #[cfg(target_os = "macos")]

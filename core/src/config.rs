@@ -120,6 +120,10 @@ pub struct Config {
     pub scroll: ScrollConfig,
     /// Show the see-through pointer/click overlay on screen (GUI only).
     pub show_overlay: bool,
+    /// Start the application automatically when the user logs in.
+    pub startup_enabled: bool,
+    /// Open the application minimized when started at login.
+    pub startup_minimized: bool,
     /// Overrides the default Poltergeist/ output folder.
     pub output_root: Option<PathBuf>,
 }
@@ -137,6 +141,8 @@ impl Default for Config {
             click: ClickConfig::default(),
             scroll: ScrollConfig::default(),
             show_overlay: false,
+            startup_enabled: false,
+            startup_minimized: false,
             output_root: None,
         }
     }
@@ -193,6 +199,9 @@ impl Config {
         c.hold_ms_max = c.hold_ms_max.max(c.hold_ms_min);
         c.scatter = c.scatter.clamp(0.0, 0.2);
         self.scroll.sanitize();
+        if !self.startup_enabled {
+            self.startup_minimized = false;
+        }
     }
 }
 
@@ -204,6 +213,24 @@ mod tests {
     fn old_config_without_scroll_settings_loads_defaults() {
         let config: Config = serde_json::from_str("{}").unwrap();
         assert_eq!(config.scroll, ScrollConfig::default());
+    }
+
+    #[test]
+    fn startup_minimized_is_disabled_without_startup() {
+        let mut config = Config::default();
+        config.startup_minimized = true;
+        config.startup_enabled = false;
+
+        config.sanitize();
+
+        assert!(!config.startup_minimized);
+    }
+
+    #[test]
+    fn old_config_without_startup_settings_loads_safe_defaults() {
+        let config: Config = serde_json::from_str("{}").unwrap();
+        assert!(!config.startup_enabled);
+        assert!(!config.startup_minimized);
     }
 
     #[test]
