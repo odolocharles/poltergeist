@@ -84,39 +84,84 @@ sudo udevadm control --reload-rules
 
 ### Windows — Windows 10 and Windows 11 (64-bit)
 
-Open **PowerShell** and run:
+**Step 1: Download Poltergeist**
 
-**Step 1: Download the installer**
+Open the [Poltergeist v0.5.5 release page](https://github.com/odolocharles/poltergeist/releases/tag/v0.5.5).
 
-```powershell
-$installer = "$env:USERPROFILE\Downloads\Poltergeist-Setup.exe"
+Download `Poltergeist-Setup.exe` and run it.
 
-Invoke-WebRequest `
-  "https://github.com/odolocharles/poltergeist/releases/download/v0.5.4/Poltergeist-Setup.exe" `
-  -OutFile $installer
-```
-
-**Step 2: Start installation**
-
-```powershell
-Start-Process $installer
-```
-
-Follow the installer:
+Follow the installation wizard:
 
 1. Click **Next**.
 2. Click **Install**.
 3. Wait for installation to finish.
 4. Click **Finish**.
 
-The installer can launch Poltergeist automatically.
+**Step 2: Configure the PowerShell commands**
 
-You can optionally select these installer tasks:
+Open **PowerShell**, copy the entire script below, paste it, and press **Enter**.
 
-- Create a desktop shortcut.
-- Start Poltergeist automatically when you sign in to Windows.
+This creates two commands for opening and closing Poltergeist.
 
-If Windows displays a security warning, verify that you downloaded the installer from the official Poltergeist GitHub release before deciding whether to proceed.
+```powershell
+$bin = "$env:LOCALAPPDATA\Poltergeist"
+$exe = "$env:LOCALAPPDATA\Programs\Poltergeist\poltergeist-app.exe"
+
+if (-not (Test-Path $exe)) {
+    Write-Host "Poltergeist was not found. Please install it first."
+} else {
+    New-Item -ItemType Directory -Force -Path $bin | Out-Null
+
+    @'
+Set shell = CreateObject("WScript.Shell")
+exe = shell.ExpandEnvironmentStrings("%LOCALAPPDATA%\Programs\Poltergeist\poltergeist-app.exe")
+shell.Run Chr(34) & exe & Chr(34), 0, False
+'@ | Set-Content -Path "$bin\poltergeist.vbs" -Encoding ASCII
+
+    @'
+@echo off
+wscript.exe //B //Nologo "%LOCALAPPDATA%\Poltergeist\poltergeist.vbs"
+'@ | Set-Content -Path "$bin\poltergeist.cmd" -Encoding ASCII
+
+    @'
+@echo off
+taskkill /F /IM poltergeist-app.exe >nul 2>&1
+'@ | Set-Content -Path "$bin\poltergeist-stop.cmd" -Encoding ASCII
+
+    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+
+    if (($userPath -split ';') -notcontains $bin) {
+        $newPath = if ([string]::IsNullOrWhiteSpace($userPath)) {
+            $bin
+        } else {
+            "$userPath;$bin"
+        }
+        [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
+    }
+
+    $env:Path = "$bin;$env:Path"
+
+    Write-Host "Poltergeist commands are ready!"
+    Write-Host "Use poltergeist to open the application."
+    Write-Host "Use poltergeist-stop to close it."
+}
+```
+
+**Step 3: Use Poltergeist**
+
+Open:
+
+```powershell
+poltergeist
+```
+
+Close:
+
+```powershell
+poltergeist-stop
+```
+
+The commands are saved permanently for your Windows user. If they are not recognized in a later session, open a new PowerShell window.
 
 **Uninstall on Windows**
 
