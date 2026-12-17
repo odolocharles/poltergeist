@@ -1,5 +1,12 @@
 # 👻 Poltergeist
 
+<p align="center">
+  <img src="assets/poltergeist-ghost-animation.gif"
+       alt="Poltergeist 3D ghost mascot animation"
+       width="720">
+</p>
+
+
 **Keep your computer awake. Move the mouse. Automate clicks.**
 
 Poltergeist is a desktop utility for keeping your computer active and automating simple mouse actions.
@@ -9,7 +16,7 @@ Poltergeist is a desktop utility for keeping your computer active and automating
 - Automatically click a selected position.
 - Configure how frequently actions happen and when they stop.
 
-**Current release:** v0.5.4
+**Current release:** v0.5.5
 **Supported platforms:** Linux (x86_64) and Windows 10/11 (64-bit).
 
 [GitHub Releases](https://github.com/odolocharles/poltergeist/releases)
@@ -27,7 +34,7 @@ Open Terminal and run these commands:
 ```bash
 cd ~/Downloads
 
-curl -fLO https://github.com/odolocharles/poltergeist/releases/download/v0.5.4/poltergeist-linux-x86_64.run
+curl -fLO https://github.com/odolocharles/poltergeist/releases/download/v0.5.5/poltergeist-linux-x86_64.run
 ```
 
 **Step 2: Make it executable**
@@ -228,7 +235,7 @@ Download it again:
 ```bash
 cd ~/Downloads
 
-curl -fLO https://github.com/odolocharles/poltergeist/releases/download/v0.5.4/poltergeist-linux-x86_64.run
+curl -fLO https://github.com/odolocharles/poltergeist/releases/download/v0.5.5/poltergeist-linux-x86_64.run
 ```
 
 ### Windows: Poltergeist installs but does not open
