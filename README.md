@@ -1,10 +1,6 @@
 # 👻 Poltergeist
 
-<p align="center">
-  <img src="assets/poltergeist-ghost-animation.gif"
-       alt="Poltergeist 3D ghost mascot animation"
-       width="720">
-</p>
+![Poltergeist 3D ghost mascot animation](assets/poltergeist-ghost-animation.gif)
 
 
 **Keep your computer awake. Move the mouse. Automate clicks.**
