@@ -42,6 +42,8 @@ pub fn run_desktop() -> eframe::Result<()> {
     }
     let options = eframe::NativeOptions {
         viewport,
+        #[cfg(target_os = "windows")]
+        renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
     eframe::run_native(
